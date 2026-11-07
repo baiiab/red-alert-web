@@ -21,11 +21,23 @@ export class UIManager {
     this._swItems = {};     // 超武面板缓存 { type: { item, barFill, status, ready, lastPct, lastState } }
     this._swSig = '';       // 超武面板已渲染的武器类型签名
     this._lastUI = {};      // updateUI 变更检测缓存，避免每帧重复写 DOM
+    this._missionOpen = false;      // 任务面板默认收起，避免常驻左上角遮挡战场
+    this._missionAvailable = false;
   }
 
   init(callbacks) {
     this._callbacks = callbacks;
     this._cacheDOM();
+    // onclick 赋值而非 addEventListener：startGame 会重建 UIManager，
+    // 同一个顶栏按钮用赋值才不会叠加监听。
+    var self = this;
+    var mb = this._dom.missionBtn;
+    if (mb) {
+      mb.onclick = function() {
+        self._missionOpen = !self._missionOpen;
+        self._syncMissionVisibility();
+      };
+    }
   }
 
   _cacheDOM() {
@@ -50,7 +62,8 @@ export class UIManager {
       helpOverlay: document.getElementById('helpOverlay'),
       swList: document.getElementById('swList'),
       superWeaponPanel: document.getElementById('superWeaponPanel'),
-      missionPanel: document.getElementById('missionPanel')
+      missionPanel: document.getElementById('missionPanel'),
+      missionBtn: document.getElementById('missionBtn')
     };
   }
 
@@ -301,16 +314,35 @@ export class UIManager {
     if (frameCount % 30 === 0) this.updateBuildList(gameState);
   }
 
+  /** 面板显隐只由顶栏按钮驱动，任务状态变化不擅自弹出，避免抢视野。 */
+  _syncMissionVisibility() {
+    var dom = this._dom;
+    if (!dom) return;
+    var open = this._missionOpen && this._missionAvailable;
+    if (dom.missionPanel) dom.missionPanel.style.display = open ? 'block' : 'none';
+    if (dom.missionBtn && dom.missionBtn.classList) dom.missionBtn.classList.toggle('active', open);
+  }
+
   updateMission(gameState) {
     var panel = this._dom.missionPanel;
     if (!panel) return;
+    var self = this;
     var m = gameState.mission;
-    if (!m) { panel.style.display = 'none'; this._lastUI.missionSig = ''; return; }
+    if (!m) {
+      this._missionAvailable = false;
+      this._lastUI.missionSig = '';
+      this._syncMissionVisibility();
+      return;
+    }
+    this._missionAvailable = true;
     var destroyed = m.outposts.filter(function(o) { return o.destroyed; }).length;
     var sig = m.phase + '|' + m.outposts.map(function(o) { return o.destroyed ? '1' : '0'; }).join('');
     if (this._lastUI.missionSig === sig) return;
     this._lastUI.missionSig = sig;
-    panel.style.display = 'block';
+
+    if (this._dom.missionBtn) {
+      this._dom.missionBtn.textContent = m.phase === 'complete' ? '任务 ✓' : ('任务 ' + destroyed + '/' + m.outposts.length);
+    }
     panel.innerHTML = '';
 
     var header = document.createElement('div');
@@ -319,6 +351,11 @@ export class UIManager {
     title.textContent = '行动 // 断链';
     var stage = document.createElement('b');
     stage.textContent = m.phase === 'outposts' ? '阶段 1/2' : (m.phase === 'finalBase' ? '阶段 2/2' : '完成');
+    header.title = '点击收起任务面板';
+    header.addEventListener('click', function() {
+      self._missionOpen = false;
+      self._syncMissionVisibility();
+    });
     header.appendChild(title); header.appendChild(stage); panel.appendChild(header);
 
     var brief = document.createElement('div');
@@ -334,12 +371,12 @@ export class UIManager {
     fill.style.width = (m.phase === 'outposts' ? destroyed / m.outposts.length * 50 : 100) + '%';
     progress.appendChild(fill); panel.appendChild(progress);
 
-    var self = this;
     var addObjective = function(id, name, done, status) {
       var btn = document.createElement('button');
       btn.className = 'mission-objective' + (done ? ' done' : '');
       btn.type = 'button';
       btn.setAttribute('data-objective', id);
+      btn.title = '在小地图标记位置（不移动视角）；要跳转视角请点小地图';
       var nameEl = document.createElement('span');
       nameEl.textContent = name;
       var statusEl = document.createElement('b');
@@ -351,10 +388,16 @@ export class UIManager {
       panel.appendChild(btn);
     };
     m.outposts.forEach(function(o, index) {
-      addObjective(o.id, (index + 1) + ' ' + o.label, o.destroyed, o.destroyed ? '已摧毁' : '定位');
+      addObjective(o.id, (index + 1) + ' ' + o.label, o.destroyed, o.destroyed ? '已摧毁' : '标记');
     });
     addObjective('finalBase', '3 敌方主基地', m.phase === 'complete',
       m.phase === 'complete' ? '已摧毁' : (m.phase === 'outposts' ? '护盾 ' + (m.outposts.length - destroyed) : '总攻'));
+
+    var tip = document.createElement('div');
+    tip.className = 'mission-tip';
+    tip.textContent = '点目标仅标记小地图 · 点小地图可跳转视角';
+    panel.appendChild(tip);
+    this._syncMissionVisibility();
   }
 
   updateSuperWeapons(gameState, superWeaponTargeting) {

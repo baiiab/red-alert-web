@@ -88,7 +88,7 @@ function startGame(diff) {
     findEntityById: findEntityById,
     onSelectGroup: selectGroup,
     onNotify: notify,
-    onMissionTarget: focusMissionTarget,
+    onMissionTarget: markMissionTarget,
     onSuperWeaponClick: function(type) {
       if (!input) return;
       input._callbacks.superWeaponTargeting = type;
@@ -509,7 +509,7 @@ function findEntityById(id) {
   return null;
 }
 
-function focusMissionTarget(objectiveId) {
+function markMissionTarget(objectiveId) {
   var m = gameState.mission;
   if (!m) return;
   var entityId = null, label = '';
@@ -527,12 +527,10 @@ function focusMissionTarget(objectiveId) {
   }
   var target = findEntityById(entityId);
   if (!target || target.dead) { notify(label + ' 已摧毁', 'info'); return; }
-  camera.x = target.getCenterX() * camera.zoom - (canvas.width - 300) / 2;
-  camera.y = target.getCenterY() * camera.zoom - canvas.height / 2;
-  camera.x = Math.max(0, Math.min(MAP_WIDTH * TILE_SIZE * camera.zoom - (canvas.width - 300), camera.x));
-  camera.y = Math.max(0, Math.min(MAP_HEIGHT * TILE_SIZE * camera.zoom - canvas.height, camera.y));
+  // 只标记、不动相机：原来点一下就把镜头硬拽到目标，会打断正在进行的微操。
+  // 真要跳转视角请点小地图左键（InputHandler 已支持），把控制权交回玩家。
   gameState.addMinimapAlert(target.x, target.y, '#f1c40f');
-  notify('已定位：' + label, 'info');
+  notify('已标记：' + label + ' · 点小地图可跳转', 'info');
 }
 
 function setGroup(n) {

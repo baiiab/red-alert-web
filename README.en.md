@@ -198,7 +198,8 @@ chasing a limited distance.
 - Armor / damage-type counters (rifles bounce off tanks, bombs wreck buildings)
 - Four superweapons (90s cooldown)
 - Many building and unit types
-- Minimap
+- Minimap (left-click to jump the camera)
+- Collapsible mission HUD (hidden by default; marking a target never moves the camera)
 - Control groups
 - Save / load
 - Adjustable game speed (1x / 2x / 4x)
@@ -222,11 +223,11 @@ chasing a limited distance.
 
 | Module | Lines | Responsibility |
 |---|---|---|
-| `main.js` | 656 | Game loop, module wiring, command entry points |
+| `main.js` | 654 | Game loop, module wiring, command entry points |
 | `Sprites.js` | 652 | Canvas drawing of units and buildings |
 | `Renderer.js` | 698 | Scene rendering, viewport culling, terrain tile cache |
 | `SuperWeapon.js` | 616 | Superweapon charging / firing / unregistering |
-| `UI.js` | 587 | HUD, build panel, minimap |
+| `UI.js` | 630 | HUD, build panel, minimap |
 | `GameMap.js` | 526 | Map generation, terrain tiles, occupancy grid |
 | `GameState.js` | 487 | World state, entity add/remove, four spatial queries |
 | `UnitAI.js` | 390 | Unit AI, pathfinding driver, harvesting, spies |

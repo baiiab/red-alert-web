@@ -49,7 +49,8 @@ export class UIManager {
       startScreen: document.getElementById('startScreen'),
       helpOverlay: document.getElementById('helpOverlay'),
       swList: document.getElementById('swList'),
-      superWeaponPanel: document.getElementById('superWeaponPanel')
+      superWeaponPanel: document.getElementById('superWeaponPanel'),
+      missionPanel: document.getElementById('missionPanel')
     };
   }
 
@@ -261,6 +262,8 @@ export class UIManager {
     var statsText = '\u6d88\u706d: ' + gameState.stats.unitsKilled + '/' + gameState.stats.buildingsKilled + 'B';
     if (last.stats !== statsText) { last.stats = statsText; dom.minimapStats.textContent = statsText; }
 
+    this.updateMission(gameState);
+
     var infoHtml;
     if (selectedUnits.length === 1) {
       var u = selectedUnits[0];
@@ -296,6 +299,62 @@ export class UIManager {
     if (dom.btnStop.classList.contains('disabled') !== noSel) dom.btnStop.classList.toggle('disabled', noSel);
 
     if (frameCount % 30 === 0) this.updateBuildList(gameState);
+  }
+
+  updateMission(gameState) {
+    var panel = this._dom.missionPanel;
+    if (!panel) return;
+    var m = gameState.mission;
+    if (!m) { panel.style.display = 'none'; this._lastUI.missionSig = ''; return; }
+    var destroyed = m.outposts.filter(function(o) { return o.destroyed; }).length;
+    var sig = m.phase + '|' + m.outposts.map(function(o) { return o.destroyed ? '1' : '0'; }).join('');
+    if (this._lastUI.missionSig === sig) return;
+    this._lastUI.missionSig = sig;
+    panel.style.display = 'block';
+    panel.innerHTML = '';
+
+    var header = document.createElement('div');
+    header.className = 'mission-header';
+    var title = document.createElement('span');
+    title.textContent = '行动 // 断链';
+    var stage = document.createElement('b');
+    stage.textContent = m.phase === 'outposts' ? '阶段 1/2' : (m.phase === 'finalBase' ? '阶段 2/2' : '完成');
+    header.appendChild(title); header.appendChild(stage); panel.appendChild(header);
+
+    var brief = document.createElement('div');
+    brief.className = 'mission-brief';
+    brief.textContent = m.phase === 'outposts'
+      ? '摧毁前哨 ' + destroyed + '/' + m.outposts.length + ' · 每座补给 $' + (m.outposts[0] ? m.outposts[0].reward : 1500)
+      : '护盾已解除 · 总攻敌方主基地';
+    panel.appendChild(brief);
+
+    var progress = document.createElement('div');
+    progress.className = 'mission-progress';
+    var fill = document.createElement('i');
+    fill.style.width = (m.phase === 'outposts' ? destroyed / m.outposts.length * 50 : 100) + '%';
+    progress.appendChild(fill); panel.appendChild(progress);
+
+    var self = this;
+    var addObjective = function(id, name, done, status) {
+      var btn = document.createElement('button');
+      btn.className = 'mission-objective' + (done ? ' done' : '');
+      btn.type = 'button';
+      btn.setAttribute('data-objective', id);
+      var nameEl = document.createElement('span');
+      nameEl.textContent = name;
+      var statusEl = document.createElement('b');
+      statusEl.textContent = status;
+      btn.appendChild(nameEl); btn.appendChild(statusEl);
+      btn.addEventListener('click', function() {
+        if (self._callbacks && self._callbacks.onMissionTarget) self._callbacks.onMissionTarget(id);
+      });
+      panel.appendChild(btn);
+    };
+    m.outposts.forEach(function(o, index) {
+      addObjective(o.id, (index + 1) + ' ' + o.label, o.destroyed, o.destroyed ? '已摧毁' : '定位');
+    });
+    addObjective('finalBase', '3 敌方主基地', m.phase === 'complete',
+      m.phase === 'complete' ? '已摧毁' : (m.phase === 'outposts' ? '护盾 ' + (m.outposts.length - destroyed) : '总攻'));
   }
 
   updateSuperWeapons(gameState, superWeaponTargeting) {

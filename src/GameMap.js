@@ -1,4 +1,4 @@
-import { MAP_WIDTH, MAP_HEIGHT, GRASS, WATER, ORE, ROCK, CONCRETE, SAND, TREE } from './constants.js';
+import { MAP_WIDTH, MAP_HEIGHT, GRASS, WATER, ORE, ROCK, CONCRETE, SAND, TREE, MISSION_OUTPOSTS } from './constants.js';
 
 // 八方向邻居偏移（模块级常量，避免每次寻路重建数组）
 const DIRS = new Int8Array([-1, 0, 1, 0, 0, -1, 0, 1, -1, -1, -1, 1, 1, -1, 1, 1]);
@@ -135,6 +135,12 @@ export class GameMap {
     this._clearArea(MAP_WIDTH - 14, MAP_HEIGHT - 14, 14, 14);
     this._setConcrete(MAP_WIDTH - 7, MAP_HEIGHT - 7, 3, 3);
     this._placeOreNear(MAP_WIDTH - 12, MAP_HEIGHT - 8, 5, 600, 1000);
+    // 前哨区域固定清空，避免任务建筑刷进水面、岩石或矿区。
+    for (let oi = 0; oi < MISSION_OUTPOSTS.length; oi++) {
+      const op = MISSION_OUTPOSTS[oi];
+      this._clearArea(op.x - 3, op.y - 3, 10, 10);
+      this._setConcrete(op.x, op.y, 3, 3);
+    }
     this._oreDirty = true;
     this._computeRegions();
   }

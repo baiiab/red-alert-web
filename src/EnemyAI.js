@@ -181,6 +181,48 @@ export class EnemyAI {
     }
   }
 
+  /** 前哨被毁后的可见反扑：立即生成一支小队并主动进攻，不等常规 AI 凑够 12 个单位。 */
+  launchCounterattack(gameState, event) {
+    var target = null;
+    var playerBuildings = gameState.getPlayerBuildings();
+    for (var bi = 0; bi < playerBuildings.length; bi++) {
+      if (playerBuildings[bi].type === 'base') { target = playerBuildings[bi]; break; }
+    }
+    if (!target) target = playerBuildings[0];
+    if (!target) return [];
+
+    var difficulty = event.difficulty || 'normal';
+    var count = (difficulty === 'easy' ? 2 : (difficulty === 'hard' ? 4 : 3)) + (event.wave > 1 ? 1 : 0);
+    var spawned = [];
+    for (var i = 0; i < count; i++) {
+      var type = (i % 3 === 0) ? 'rhino' : 'conscript';
+      if (event.wave > 1 && difficulty !== 'easy' && i === count - 1) type = 'v3';
+      var pos = null;
+      // 前哨周边已清空；从近到远找空地，避免在水里或防御建筑内生成。
+      for (var radius = 2; radius <= 8 && !pos; radius++) {
+        for (var oy = -radius; oy <= radius && !pos; oy++) {
+          for (var ox = -radius; ox <= radius; ox++) {
+            if (Math.abs(ox) !== radius && Math.abs(oy) !== radius) continue;
+            var px = Math.floor(event.x) + ox, py = Math.floor(event.y) + oy;
+            if (!gameState.map.isPassable(px, py)) continue;
+            var occupied = gameState.entities.some(function(e) {
+              return !e.dead && !e.isBuilding && Math.floor(e.x) === px && Math.floor(e.y) === py;
+            });
+            if (!occupied) { pos = { x: px, y: py }; break; }
+          }
+        }
+      }
+      if (!pos) continue;
+      var unit = gameState.spawnEntity(type, TEAM_ENEMY, pos.x, pos.y);
+      unit.faction = 'soviet';
+      unit.attackTarget = target;
+      unit.attackMoveTarget = { x: Math.floor(target.x), y: Math.floor(target.y) };
+      spawned.push(unit);
+    }
+    if (spawned.length > 0) gameState.addMinimapAlert(spawned[0].x, spawned[0].y, '#e74c3c');
+    return spawned;
+  }
+
   superWeaponPhase(gameState) {
     var swm = gameState.superWeaponManager;
     if (!swm || swm.enemySuperWeapons.size === 0) return;

@@ -88,6 +88,7 @@ function startGame(diff) {
     findEntityById: findEntityById,
     onSelectGroup: selectGroup,
     onNotify: notify,
+    onMissionTarget: focusMissionTarget,
     onSuperWeaponClick: function(type) {
       if (!input) return;
       input._callbacks.superWeaponTargeting = type;
@@ -95,6 +96,8 @@ function startGame(diff) {
       audioManager.playSelect();
     }
   });
+  if (input) input.dispose();
+  audioManager.dispose();
   input = new InputHandler(canvas, minimapCanvas);
   input.setup(gameState, camera, {
     selectedUnits: selectedUnits,
@@ -132,6 +135,7 @@ function startGame(diff) {
     playAlertSound: function() { audioManager.playAlert(); }
   });
   saveManager = new SaveManager();
+  wireMissionCallbacks(gameState);
   wireSuperWeaponCallbacks(gameState.superWeaponManager);
   // 调试/测试钩子
   window.__game = gameState;
@@ -140,6 +144,17 @@ function startGame(diff) {
   ui.renderGroupBar(gameState);
   ui.updateBuildList(gameState);
   gameLoop(performance.now());
+}
+
+function wireMissionCallbacks(gs) {
+  gs.onMissionEvent = function(event) {
+    if (event.type !== 'outpostDestroyed') return;
+    var message = event.label + ' 已摧毁，军费 +$' + event.reward + '；';
+    message += event.unlocked ? '主基地护盾解除，开始总攻！' : '敌军正在组织反扑！';
+    notify(message, event.unlocked ? 'info' : 'danger');
+    audioManager.playAlert();
+    enemyAI.launchCounterattack(gs, event);
+  };
 }
 
 function wireSuperWeaponCallbacks(swm) {
@@ -247,7 +262,8 @@ function updateCamera(timeScale) {
 function updateEntities() {
   // 空间网格每3帧重建一次即可，范围查询不需要每帧精确
   if (frameCount % 3 === 0) gameState.spatialDirty = true;
-  gameState._listDirty = false;
+  // 列表缓存不再每帧强制清脏：由 spawn/remove 置脏、getter 消费后清除，
+  // 否则帧末尾生成的单位会让下一帧读到陈旧列表。
   // 重置本帧寻路预算：大量单位同帧重算路径时压缩单次迭代上限，平滑掉帧尖峰
   gameState.map.resetPathBudget();
   
@@ -270,6 +286,7 @@ function updateEntities() {
     }
     if (e.muzzleFlash > 0) e.muzzleFlash--;
     if (e.flashTimer > 0) e.flashTimer--;
+    if (e.shieldFeedbackTimer > 0) e.shieldFeedbackTimer--;
     if (e.lastDamagedTimer > 0) e.lastDamagedTimer--;
     if (e.pathRecalcTimer > 0) e.pathRecalcTimer--;
     if (!e.dead && e.hp < e.maxHp * 0.4 && frameCount % 18 === 0) {
@@ -492,6 +509,32 @@ function findEntityById(id) {
   return null;
 }
 
+function focusMissionTarget(objectiveId) {
+  var m = gameState.mission;
+  if (!m) return;
+  var entityId = null, label = '';
+  if (objectiveId === 'finalBase') {
+    entityId = m.finalBaseId;
+    label = '敌方主基地';
+  } else {
+    for (var i = 0; i < m.outposts.length; i++) {
+      if (m.outposts[i].id === objectiveId) {
+        entityId = m.outposts[i].entityId;
+        label = m.outposts[i].label;
+        break;
+      }
+    }
+  }
+  var target = findEntityById(entityId);
+  if (!target || target.dead) { notify(label + ' 已摧毁', 'info'); return; }
+  camera.x = target.getCenterX() * camera.zoom - (canvas.width - 300) / 2;
+  camera.y = target.getCenterY() * camera.zoom - canvas.height / 2;
+  camera.x = Math.max(0, Math.min(MAP_WIDTH * TILE_SIZE * camera.zoom - (canvas.width - 300), camera.x));
+  camera.y = Math.max(0, Math.min(MAP_HEIGHT * TILE_SIZE * camera.zoom - canvas.height, camera.y));
+  gameState.addMinimapAlert(target.x, target.y, '#f1c40f');
+  notify('已定位：' + label, 'info');
+}
+
 function setGroup(n) {
   var sel = input ? input._callbacks.selectedUnits : selectedUnits;
   if (sel.length === 0) return;
@@ -537,11 +580,17 @@ function saveGame() {
 }
 
 function loadGame() {
+  audioManager.dispose();
   var result = saveManager.load(null, canvas, minimapCanvas);
   if (!result) { notify('\u6ca1\u6709\u5b58\u6863\u6216\u5b58\u6863\u635f\u574f', 'warn'); return; }
   gameState = result.gameState;
   gameState._playExplosionSound = function() { audioManager.playExplosion(); };
+  wireMissionCallbacks(gameState);
   wireSuperWeaponCallbacks(gameState.superWeaponManager);
+  // 存档里的「待选目的地」传送要恢复瞄准模式，否则 pending 存在却无法点击确认
+  if (input && gameState.superWeaponManager.getPendingChrono(TEAM_PLAYER)) {
+    input._callbacks.superWeaponTargeting = '__chronoDest';
+  }
   gameState.superWeaponManager._statusCount = 0;
   for (var ssi = 0; ssi < gameState.entities.length; ssi++) {
     var sse = gameState.entities[ssi];

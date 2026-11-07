@@ -5,6 +5,24 @@ export class AudioManager {
     this.bgmOscillators = [];
     this.bgmGain = null;
     this.isPlayingBGM = false;
+    this._timers = new Set();  // 所有排队中的延时音效，重开/读档时统一清理
+  }
+
+  /** 统一的延时音效入口：timer 全部登记，避免重开/读档后旧世界的幽灵音效。 */
+  schedule(fn, ms) {
+    var self = this;
+    var id = setTimeout(function() {
+      self._timers.delete(id);
+      fn();
+    }, ms);
+    this._timers.add(id);
+    return id;
+  }
+
+  dispose() {
+    for (var id of this._timers) clearTimeout(id);
+    this._timers.clear();
+    this.stopBGM();
   }
 
   getCtx() {
@@ -44,18 +62,18 @@ export class AudioManager {
   playBuild() {
     this.playSound(440, 'sine', 0.18, 0.08, false);
     var self = this;
-    setTimeout(function() { self.playSound(660, 'sine', 0.18, 0.08, false); }, 120);
+    this.schedule(function() { self.playSound(660, 'sine', 0.18, 0.08, false); }, 120);
   }
   playSelect() { this.playSound(700, 'sine', 0.08, 0.04, false); }
   playReady() {
     this.playSound(523, 'sine', 0.12, 0.08, false);
     var self = this;
-    setTimeout(function() { self.playSound(784, 'sine', 0.15, 0.08, false); }, 100);
+    this.schedule(function() { self.playSound(784, 'sine', 0.15, 0.08, false); }, 100);
   }
   playAlert() {
     this.playSound(880, 'square', 0.15, 0.1);
     var self = this;
-    setTimeout(function() { self.playSound(660, 'square', 0.15, 0.1); }, 150);
+    this.schedule(function() { self.playSound(660, 'square', 0.15, 0.1); }, 150);
   }
   playCancel() { this.playSound(330, 'square', 0.1, 0.05); }
   
@@ -73,8 +91,8 @@ export class AudioManager {
   playConstructionComplete() {
     var self = this;
     self.playSound(523, 'sine', 0.1, 0.08, false);
-    setTimeout(function() { self.playSound(659, 'sine', 0.1, 0.08, false); }, 100);
-    setTimeout(function() { self.playSound(784, 'sine', 0.15, 0.08, false); }, 200);
+    this.schedule(function() { self.playSound(659, 'sine', 0.1, 0.08, false); }, 100);
+    this.schedule(function() { self.playSound(784, 'sine', 0.15, 0.08, false); }, 200);
   }
   
   // 单位损失音效
@@ -96,24 +114,24 @@ export class AudioManager {
   playLaser() {
     this.playSound(1200, 'sine', 0.15, 0.08);
     var self = this;
-    setTimeout(function() { self.playSound(800, 'sine', 0.1, 0.05); }, 50);
+    this.schedule(function() { self.playSound(800, 'sine', 0.1, 0.05); }, 50);
   }
   
   // 特斯拉电击音效
   playTesla() {
     this.playSound(600, 'sawtooth', 0.2, 0.1);
     var self = this;
-    setTimeout(function() { self.playSound(900, 'sawtooth', 0.15, 0.08); }, 50);
-    setTimeout(function() { self.playSound(1200, 'sawtooth', 0.1, 0.06); }, 100);
+    this.schedule(function() { self.playSound(900, 'sawtooth', 0.15, 0.08); }, 50);
+    this.schedule(function() { self.playSound(1200, 'sawtooth', 0.1, 0.06); }, 100);
   }
   
   // 核弹警报
   playNukeSiren() {
     var self = this;
     for (let i = 0; i < 5; i++) {
-      setTimeout(function() {
+      this.schedule(function() {
         self.playSound(800, 'square', 0.3, 0.1);
-        setTimeout(function() { self.playSound(600, 'square', 0.3, 0.1); }, 300);
+        self.schedule(function() { self.playSound(600, 'square', 0.3, 0.1); }, 300);
       }, i * 600);
     }
   }
@@ -122,17 +140,17 @@ export class AudioManager {
   playChrono() {
     var self = this;
     self.playSound(400, 'sine', 0.1, 0.08);
-    setTimeout(function() { self.playSound(600, 'sine', 0.1, 0.08); }, 50);
-    setTimeout(function() { self.playSound(800, 'sine', 0.1, 0.08); }, 100);
-    setTimeout(function() { self.playSound(1000, 'sine', 0.15, 0.08); }, 150);
+    this.schedule(function() { self.playSound(600, 'sine', 0.1, 0.08); }, 50);
+    this.schedule(function() { self.playSound(800, 'sine', 0.1, 0.08); }, 100);
+    this.schedule(function() { self.playSound(1000, 'sine', 0.15, 0.08); }, 150);
   }
   
   // 铁幕音效
   playIronCurtain() {
     var self = this;
     self.playSound(200, 'sawtooth', 0.2, 0.1);
-    setTimeout(function() { self.playSound(300, 'sawtooth', 0.3, 0.12); }, 100);
-    setTimeout(function() { self.playSound(400, 'sawtooth', 0.4, 0.15); }, 200);
+    this.schedule(function() { self.playSound(300, 'sawtooth', 0.3, 0.12); }, 100);
+    this.schedule(function() { self.playSound(400, 'sawtooth', 0.4, 0.15); }, 200);
   }
   
   // 背景音乐 - 简单的节奏
@@ -178,7 +196,7 @@ export class AudioManager {
       osc.stop(ac.currentTime + 0.4);
       
       index = (index + 1) % notes.length;
-      setTimeout(playNote, 500);
+      self.schedule(playNote, 500);
     };
     
     playNote();

@@ -426,6 +426,9 @@ export class Renderer {
       gameState.fogOfWar.render(ctx);
     }
 
+    // 任务情报始终可见：即使目标尚在迷雾中，也知道下一处战场在哪里。
+    this.renderMissionMarkers(gameState, frameCount);
+
     // 超级武器效果渲染（世界坐标系，跟随镜头与缩放）
     if (gameState.superWeaponManager) {
       gameState.superWeaponManager.render(ctx, frameCount);
@@ -526,6 +529,75 @@ export class Renderer {
     }
 
     this.renderMinimap(gameState, camera, frameCount, viewWidth);
+  }
+
+  /** 任务目标战场标记：画在世界坐标系、迷雾之上，让玩家始终知道下一步打哪里。 */
+  renderMissionMarkers(gameState, frameCount) {
+    var m = gameState.mission;
+    if (!m) return;
+    var ctx = this.ctx;
+    var pulse = 0.5 + Math.sin(frameCount * 0.12) * 0.5;
+    var self = this;
+
+    var findEntity = function(id) {
+      for (var i = 0; i < gameState.entities.length; i++) {
+        var e = gameState.entities[i];
+        if (e.id === id && !e.dead) return e;
+      }
+      return null;
+    };
+
+    var drawBeacon = function(entity, color, label, locked) {
+      var cx = entity.getCenterX(), cy = entity.getCenterY();
+      var radius = 26 + pulse * 8;
+      // 旋转菱形信标
+      ctx.save();
+      ctx.translate(cx, cy - 34);
+      ctx.rotate(Math.PI / 4);
+      var ds = 7 + pulse * 3;
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.65 + pulse * 0.35;
+      ctx.fillRect(-ds / 2, -ds / 2, ds, ds);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      // 目标圈
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.35 + pulse * 0.4;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      if (locked) {
+        // 护盾圆弧：明确表达"现在打不动"
+        ctx.strokeStyle = '#5dade2';
+        ctx.lineWidth = 3;
+        ctx.globalAlpha = 0.7;
+        ctx.beginPath(); ctx.arc(cx, cy, radius + 6, frameCount * 0.03, frameCount * 0.03 + Math.PI * 1.4); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.font = 'bold 11px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(label, cx + 1, cy - 42 + 1);
+      ctx.fillStyle = color;
+      ctx.fillText(label, cx, cy - 42);
+      ctx.textAlign = 'left';
+    };
+
+    for (var i = 0; i < m.outposts.length; i++) {
+      var o = m.outposts[i];
+      if (o.destroyed) continue;
+      var outpost = findEntity(o.entityId);
+      if (outpost) drawBeacon(outpost, '#f1c40f', (i + 1) + ' ' + o.label, false);
+    }
+    if (m.phase !== 'complete') {
+      var base = findEntity(m.finalBaseId);
+      if (base) {
+        var locked = m.phase !== 'finalBase';
+        drawBeacon(base, locked ? '#5dade2' : '#e74c3c', locked ? '主基地 · 护盾在线' : '主基地 · 总攻', locked);
+      }
+    }
   }
 
   drawBuilding(e, ex, ey2, eS, tc, td, gameState, frameCount) {

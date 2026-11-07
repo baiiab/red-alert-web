@@ -207,7 +207,8 @@ chasing a limited distance.
 ## Implementation
 
 - HTML5 Canvas rendering
-- Native ES6 modules (20 modules, no build step — just open `index.html`)
+- Native ES6 modules (22 modules, no build step; must be served over HTTP because
+  `file://` blocks ES module loading — see "How to Run")
 - A* pathfinding (indexed binary heap + generation timestamps for reusable
   work arrays; zero object allocation per search)
 - Uniform-grid spatial index (`SpatialGrid`) backing all four query paths:
@@ -221,25 +222,26 @@ chasing a limited distance.
 
 | Module | Lines | Responsibility |
 |---|---|---|
-| `main.js` | 600 | Game loop, module wiring, command entry points |
+| `main.js` | 656 | Game loop, module wiring, command entry points |
 | `Sprites.js` | 652 | Canvas drawing of units and buildings |
-| `Renderer.js` | 565 | Scene rendering, viewport culling, terrain tile cache |
-| `SuperWeapon.js` | 567 | Superweapon charging / firing / unregistering |
-| `UI.js` | 527 | HUD, build panel, minimap |
-| `GameMap.js` | 516 | Map generation, terrain tiles, occupancy grid |
-| `GameState.js` | 418 | World state, entity add/remove, four spatial queries |
-| `UnitAI.js` | 373 | Unit AI, pathfinding driver, harvesting, spies |
-| `InputHandler.js` | 367 | Mouse and keyboard input |
+| `Renderer.js` | 698 | Scene rendering, viewport culling, terrain tile cache |
+| `SuperWeapon.js` | 616 | Superweapon charging / firing / unregistering |
+| `UI.js` | 587 | HUD, build panel, minimap |
+| `GameMap.js` | 526 | Map generation, terrain tiles, occupancy grid |
+| `GameState.js` | 487 | World state, entity add/remove, four spatial queries |
+| `UnitAI.js` | 390 | Unit AI, pathfinding driver, harvesting, spies |
+| `InputHandler.js` | 382 | Mouse and keyboard input |
 | `definitions.js` | 241 | Unit and building stat tables |
-| `EnemyAI.js` | 238 | Enemy AI |
-| `FogOfWar.js` | 229 | Fog of war |
-| `SaveManager.js` | 213 | Save serialization |
+| `EnemyAI.js` | 280 | Enemy AI |
+| `FogOfWar.js` | 248 | Fog of war |
+| `SaveManager.js` | 232 | Save serialization |
 | `Entity.js` | 208 | Entity base class + damage calculation |
-| `AudioManager.js` | 207 | Sound effects |
-| `Combat.js` | 179 | Firing, projectiles, splash, explosions, floating text |
-| `Buildings.js` | 162 | Building AI, production, repair bay |
+| `AudioManager.js` | 225 | Sound effects |
+| `Combat.js` | 189 | Firing, projectiles, splash, explosions, floating text |
+| `Buildings.js` | 163 | Building AI, production, repair bay |
 | `SpatialGrid.js` | 147 | Uniform grid index |
-| `constants.js` | 29 | Global constants (including `FPS`) |
+| `constants.js` | 35 | Global constants (including `FPS`, outpost config) |
+| `Mission.js` | 106 | Skirmish mission: outposts / shield / reward rules (pure data, save-safe) |
 | `Notifications.js` | 12 | Injectable notification outlet |
 | `GameTuning.js` | 11 | Centralized tuning constants |
 
@@ -409,14 +411,13 @@ redistributors are encouraged to read it.
 - The spatial index inserts entities by their top-left tile but tests hits by center,
   so queries expand by 1 tile; buildings larger than 16 tiles would need a larger
   expansion
-- `InputHandler` never removes its event listeners; restarting currently relies on
-  `location.reload()`. Supporting in-game "restart" requires `removeEventListener`
-  first
+- `InputHandler` now has `dispose()` and unbinds on `startGame`; the UI still only
+  offers a `location.reload()`-style restart — an in-game "restart" button is not wired yet
 
 ## Future Work
 
-- `GameState.getBuildReason` and `canBuild` duplicate their precondition checks;
-  extract `checkBuildGate(type, team)`
+- Notification and alert timers count simulation steps, so at 4x speed a toast lasts
+  ~0.6s; they should use real elapsed time
 - `main.js` still holds 20+ module-level mutable variables (`gameState`, `camera`,
   `selectedUnits`, ...). Further splitting needs an explicit `Game` context object
   first, otherwise it just spreads globals across more files

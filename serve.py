@@ -5,6 +5,7 @@
 """
 import http.server
 import os
+from functools import partial
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
@@ -17,4 +18,7 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8123))
-    http.server.ThreadingHTTPServer(('0.0.0.0', port), NoCacheHandler).serve_forever()
+    game_dir = os.path.dirname(os.path.abspath(__file__))
+    # partial is clearer than a lambda and avoids forwarding kwargs by hand
+    handler = partial(NoCacheHandler, directory=game_dir)
+    http.server.ThreadingHTTPServer(('0.0.0.0', port), handler).serve_forever()

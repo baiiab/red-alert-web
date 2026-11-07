@@ -54,15 +54,23 @@ export function updateUnitAI(gameState, unit, frameCount) {
         unit.path = [];
         unit.pathIndex = 0;
       } else {
+        // 任务建筑必须摧毁，防止工程师占领后绕过前哨/护盾流程造成软锁。
+        if (gameState.isMissionObjective && gameState.isMissionObjective(tgt)) {
+          if (unit.team === TEAM_PLAYER) notify('\u4efb\u52a1\u76ee\u6807\u65e0\u6cd5\u5360\u9886\uff0c\u8bf7\u76f4\u63a5\u6467\u6bc1', 'warn');
+          unit.attackTarget = null;
+          unit.path = [];
+          unit.pathIndex = 0;
+          return;
+        }
         if (unit.team === TEAM_PLAYER) notify('\u5360\u9886\u4e86 ' + tgt.name + '\uff01', 'info');
         gameState.map.clearOccupancy(tgt);
         tgt.team = unit.team;
+        gameState._listDirty = true; // 归属变了，四张列表缓存都要重建
         // 占领会改变建筑归属，精炼厂缓存需失效并重算
         if (tgt.type === 'refinery' || tgt.type === 'base') gameState._refineryDirty = true;
         tgt.hp = Math.max(tgt.hp, tgt.maxHp * 0.5);
         gameState.map.setOccupancy(tgt);
-        unit.dead = true;
-        unit.deathTimer = 1;
+        gameState.removeEntity(unit, 1);
         unit.attackTarget = null;
       }
       return;
@@ -374,8 +382,7 @@ export function updateSpyInfiltration(gameState, unit) {
     notify((unit.team === TEAM_PLAYER ? '\u6e17\u900f\u6210\u529f\uff1a' : '\u8b66\u544a\uff1a') + msg,
            unit.team === TEAM_PLAYER ? 'info' : 'danger');
     gameState.addFloatingText(t.getCenterX(), t.getCenterY() - 16, '\u6e17\u900f!', '#95a5a6');
-    unit.dead = true;
-    unit.deathTimer = 1;
+    gameState.removeEntity(unit, 1);
     infiltrated = true;
     return true; // 已渗透，提前终止遍历
   });

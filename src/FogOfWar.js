@@ -18,6 +18,7 @@ export class FogOfWar {
     this.visibility = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
     this.revealedOnce = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
     this.visibleTiles = [];   // 当前处于状态2的格子索引
+    this._prevTiles = [];     // 双缓冲备用数组，避免 update 每帧分配
     this.fogCanvas = null;    // 1px/格 离屏迷雾画布
     this.fogCtx = null;
     this.fogImageData = null;
@@ -42,23 +43,32 @@ export class FogOfWar {
    * 更新视野 - 根据所有友方单位和建筑的位置计算视野
    */
   update(entities) {
-    // 将上一帧可见的格子降级为"已探索但无视野"
-    const list = this.visibleTiles;
-    for (let i = 0; i < list.length; i++) {
-      const idx = list[i];
-      if (this.visibility[idx] === 2) this.visibility[idx] = 1;
-    }
-    list.length = 0;
+    // 双缓冲 + 「待确认」中间态(3)：上一帧可见格先标 3，本帧仍被视野覆盖
+    // 就回到 2（状态没变，不置脏）；仍是 3 的才真正降级为 1 并置脏。
+    // 修掉两个老问题：视野缩小不标脏会留永久残影；单位静止时每帧
+    // 「2→1→2」把 _dirty 恒置 true，导致每 5 帧全图 5184 像素重绘。
+    const prev = this.visibleTiles;
+    const next = this._prevTiles;
+    const vis = this.visibility;
+    const n = prev.length;
+    for (let i = 0; i < n; i++) vis[prev[i]] = 3;
+    next.length = 0;
 
-    // 计算所有友方单位的视野
     for (let i = 0; i < entities.length; i++) {
       const e = entities[i];
       if (e.dead || !e.built || e.team !== TEAM_PLAYER) continue;
       const sightRange = this._getSightRange(e);
       const centerX = e.x + (e.isBuilding ? e.size / 2 : 0.5);
       const centerY = e.y + (e.isBuilding ? e.size / 2 : 0.5);
-      this._revealArea(centerX, centerY, sightRange);
+      this._revealArea(centerX, centerY, sightRange, next);
     }
+
+    for (let i = 0; i < n; i++) {
+      const idx = prev[i];
+      if (vis[idx] === 3) { vis[idx] = 1; this._dirty = true; }
+    }
+    this.visibleTiles = next;
+    this._prevTiles = prev;
 
     if (this._dirty) {
       this._redrawFogCanvas();
@@ -98,7 +108,7 @@ export class FogOfWar {
   /**
    * 揭示一个圆形区域（距离平方比较，无开方）
    */
-  _revealArea(centerX, centerY, radius) {
+  _revealArea(centerX, centerY, radius, out) {
     const cx = Math.floor(centerX);
     const cy = Math.floor(centerY);
     const r = Math.ceil(radius);
@@ -113,10 +123,16 @@ export class FogOfWar {
         const dx = x - cx;
         if (dx * dx + dy * dy > r2) continue;
         const idx = rowBase + x;
-        if (this.visibility[idx] !== 2) {
+        const v = this.visibility[idx];
+        if (v === 3) {
+          this.visibility[idx] = 2;   // 本帧仍可见，最终状态没变
+          out.push(idx);
+        } else if (v !== 2) {
           this.visibility[idx] = 2;
-          this.visibleTiles.push(idx);
+          out.push(idx);
           this._dirty = true;
+        } else {
+          out.push(idx);
         }
         if (!this.revealedOnce[idx]) {
           this.revealedOnce[idx] = 1;
@@ -203,6 +219,9 @@ export class FogOfWar {
    */
   deserialize(data) {
     if (!data) return;
+    // 保真还原 0/1/2：旧实现把 2（当前可见）压成 1，读档后首帧会丢失
+    // 「当前可见」语义，visibleTiles 也永远重建不出来。
+    const norm = v => (v === 2 ? 2 : (v ? 1 : 0));
     const readArr = (src, dst) => {
       if (!src) return;
       if (Array.isArray(src[0])) {
@@ -210,11 +229,11 @@ export class FogOfWar {
         for (let y = 0; y < MAP_HEIGHT; y++) {
           const row = src[y];
           if (!row) continue;
-          for (let x = 0; x < MAP_WIDTH; x++) dst[y * MAP_WIDTH + x] = row[x] ? 1 : 0;
+          for (let x = 0; x < MAP_WIDTH; x++) dst[y * MAP_WIDTH + x] = norm(row[x]);
         }
       } else {
         const n = Math.min(src.length, dst.length);
-        for (let i = 0; i < n; i++) dst[i] = src[i] ? 1 : 0;
+        for (let i = 0; i < n; i++) dst[i] = norm(src[i]);
       }
     };
     readArr(data.visibility, this.visibility);

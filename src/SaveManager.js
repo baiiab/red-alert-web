@@ -1,6 +1,7 @@
 import { MAP_WIDTH, MAP_HEIGHT } from './constants.js';
 import { Entity } from './Entity.js';
 import { GameState } from './GameState.js';
+import { reconcileMission } from './Mission.js';
 
 // 存/读共用同一份字段清单，避免两份白名单各自维护导致漂移
 // 标量字段（含阵营、空军弹药、采矿进度、铁幕/超时空状态）
@@ -13,14 +14,16 @@ const PERSISTED_FIELDS = [
   'veterancy', 'kills', 'ironCurtain', 'chronoStun', 'invulnerable',
   'faction', 'z', 'ammo', 'maxAmmo', 'returningToBase', 'harvestTimer', 'selected',
   // 出厂单位赴集结点标记：漏掉会让读档后单位停在原地不再转守卫
-  'autoGuard'
+  'autoGuard',
+  // 护盾提示节流：漏掉会让读档后首次受击立刻刷屏
+  'shieldFeedbackTimer'
 ];
 // {x, y} 坐标点字段
 const POINT_FIELDS = ['harvestTarget', 'rallyPoint', 'attackMoveTarget', 'guardPos'];
 // 需要复制的数组字段
 const ARRAY_FIELDS = ['requires', 'productionQueue'];
 // 实体引用字段：存 id，读档时按 id 回填
-const REF_FIELDS = ['attackTarget', 'burstTarget'];
+const REF_FIELDS = ['attackTarget', 'burstTarget', 'lastDamagedBy'];
 
 export class SaveManager {
   save(gameState, camera, difficulty, frameCount, enemyAI) {
@@ -79,6 +82,11 @@ export class SaveManager {
         hasTechCenter: gameState.hasTechCenter,
         controlGroups: gameState.controlGroups,
         stats: gameState.stats,
+        mission: gameState.mission || null,
+        gameOver: gameState.gameOver,
+        winner: gameState.winner,
+        lowPowerAlertCooldown: gameState.lowPowerAlertCooldown,
+        underAttackAlertCooldown: gameState.underAttackAlertCooldown,
         camera: { x: camera.x, y: camera.y, zoom: camera.zoom },
         difficulty: difficulty,
         frameCount: frameCount,
@@ -86,7 +94,7 @@ export class SaveManager {
         enemyAI: aiState,
         fogOfWar: gameState.fogOfWar.serialize(),
         superWeapons: gameState.superWeaponManager ? gameState.superWeaponManager.serialize() : null,
-        version: 4
+        version: 6
       };
       localStorage.setItem('redAlertSave', JSON.stringify(saveObj));
       return true;
@@ -138,12 +146,15 @@ export class SaveManager {
       gameState.hasTechCenter = save.hasTechCenter;
       gameState.controlGroups = save.controlGroups || {};
       gameState.stats = save.stats || gameState.stats;
+      // 旧遭遇战存档没有任务数据，保持原有直接拆基地的胜负规则。
+      gameState.mission = save.mission || null;
+      gameState.gameOver = !!save.gameOver;
+      gameState.winner = save.winner === undefined ? -1 : save.winner;
+      gameState.lowPowerAlertCooldown = save.lowPowerAlertCooldown || 0;
+      gameState.underAttackAlertCooldown = save.underAttackAlertCooldown || 0;
 
       // 加载战争迷雾数据（deserialize 兼容 v2 二维数组与 v3 平铺数组）
       gameState.fogOfWar.deserialize(save.fogOfWar);
-      // 加载超级武器冷却状态
-      if (gameState.superWeaponManager && save.superWeapons) gameState.superWeaponManager.deserialize(save.superWeapons);
-
       var entityMap = {};
       gameState.entities = [];
       for (var ei = 0; ei < save.entities.length; ei++) {
@@ -180,7 +191,15 @@ export class SaveManager {
         var aed = save.entities[ai];
         if (aed.attackTarget && entityMap[aed.attackTarget]) ae.attackTarget = entityMap[aed.attackTarget];
         if (aed.burstTarget && entityMap[aed.burstTarget]) ae.burstTarget = entityMap[aed.burstTarget];
+        if (aed.lastDamagedBy && entityMap[aed.lastDamagedBy]) ae.lastDamagedBy = entityMap[aed.lastDamagedBy];
       }
+
+      // 超武活跃效果引用实体 id，必须在实体重建后反序列化
+      if (gameState.superWeaponManager && save.superWeapons) {
+        gameState.superWeaponManager.deserialize(save.superWeapons, entityMap);
+      }
+      // 读档后对齐任务状态：前哨/主基地的 entityId 可能已失效
+      reconcileMission(gameState);
 
       // 阵营回填：v5 之前的存档没有 playerFaction/enemyFaction，
       // 此时从双方基地的 faction 推断，否则读档后阵营限制会失效

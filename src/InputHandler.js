@@ -14,6 +14,21 @@ export class InputHandler {
     this._camera = null;
     this.lastNumberKey = 0;
     this.lastNumberTime = 0;
+    this._bindings = [];
+  }
+
+  /** 统一登记监听，dispose 时可完整解绑（游戏内重开不再叠加 handler）。 */
+  _on(target, type, fn, opts) {
+    target.addEventListener(type, fn, opts);
+    this._bindings.push([target, type, fn, opts]);
+  }
+
+  dispose() {
+    for (var i = 0; i < this._bindings.length; i++) {
+      var b = this._bindings[i];
+      if (typeof b[0].removeEventListener === 'function') b[0].removeEventListener(b[1], b[2], b[3]);
+    }
+    this._bindings.length = 0;
   }
 
   /**
@@ -36,7 +51,7 @@ export class InputHandler {
     var mouse = this.mouse;
     var dragSelect = this.dragSelect;
 
-    canvas.addEventListener('mousemove', function(ev) {
+    this._on(canvas, 'mousemove', function(ev) {
       var rect = canvas.getBoundingClientRect();
       mouse.x = ev.clientX - rect.left;
       mouse.y = ev.clientY - rect.top;
@@ -52,7 +67,7 @@ export class InputHandler {
       if (dragSelect.active) { dragSelect.endX = mouse.x; dragSelect.endY = mouse.y; }
     });
 
-    canvas.addEventListener('mousedown', function(ev) {
+    this._on(canvas, 'mousedown', function(ev) {
       if (ev.button === 0) {
         if (callbacks.superWeaponTargeting && mouse.inCanvas) {
           if (callbacks.onSuperWeaponFire) callbacks.onSuperWeaponFire(callbacks.superWeaponTargeting, mouse.mapX, mouse.mapY);
@@ -111,7 +126,7 @@ export class InputHandler {
       }
     });
 
-    canvas.addEventListener('mouseup', function(ev) {
+    this._on(canvas, 'mouseup', function(ev) {
       if (ev.button === 0 && dragSelect.active) {
         var dx = Math.abs(dragSelect.endX - dragSelect.startX);
         var dy = Math.abs(dragSelect.endY - dragSelect.startY);
@@ -172,7 +187,7 @@ export class InputHandler {
       }
     });
 
-    canvas.addEventListener('contextmenu', function(ev) {
+    this._on(canvas, 'contextmenu', function(ev) {
       ev.preventDefault();
       self.pendingAttackMove = false;
       if (callbacks.superWeaponTargeting) { callbacks.superWeaponTargeting = null; if (callbacks.onNotify) callbacks.onNotify('\u5df2\u53d6\u6d88', 'info'); return; }
@@ -227,7 +242,7 @@ export class InputHandler {
       }
     });
 
-    document.addEventListener('keydown', function(ev) {
+    this._on(document, 'keydown', function(ev) {
       self.keys[ev.code] = true;
       if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA') return;
 
@@ -303,11 +318,11 @@ export class InputHandler {
       if (ev.code === 'F9') { ev.preventDefault(); callbacks.onLoadGame(); }
     });
 
-    document.addEventListener('keyup', function(ev) {
+    this._on(document, 'keyup', function(ev) {
       self.keys[ev.code] = false;
     });
 
-    canvas.addEventListener('wheel', function(ev) {
+    this._on(canvas, 'wheel', function(ev) {
       ev.preventDefault();
       if (ev.ctrlKey || ev.metaKey) {
         var oldZoom = self._camera.zoom;
@@ -329,7 +344,7 @@ export class InputHandler {
     }, { passive: false });
 
     var mmCanvas = this.minimapCanvas;
-    mmCanvas.addEventListener('mousedown', function(ev) {
+    this._on(mmCanvas, 'mousedown', function(ev) {
       var rect = mmCanvas.getBoundingClientRect();
       var mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
       var sxR = mmCanvas.width / MAP_WIDTH, syR = mmCanvas.height / MAP_HEIGHT;
@@ -353,14 +368,14 @@ export class InputHandler {
         self._camera.y = Math.max(0, Math.min(MAP_HEIGHT * TILE_SIZE * self._camera.zoom - canvas.height, self._camera.y));
       }
     });
-    mmCanvas.addEventListener('contextmenu', function(ev) { ev.preventDefault(); });
+    this._on(mmCanvas, 'contextmenu', function(ev) { ev.preventDefault(); });
 
-    window.addEventListener('resize', function() {
+    this._on(window, 'resize', function() {
       canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
     });
 
-    canvas.addEventListener('mouseleave', function() {
+    this._on(canvas, 'mouseleave', function() {
       mouse.inCanvas = false;
     });
   }

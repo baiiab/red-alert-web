@@ -146,8 +146,12 @@ export class SuperWeaponManager {
 
     if (this.onLaunch) this.onLaunch(type, team, targetX, targetY);
 
-    weapon.ready = false;
-    weapon.timer = 0;
+    // 超时空传送要等玩家确认目的地才真正生效，冷却也延到那时再扣，
+    // 避免取消/超时白扣 90 秒；其余超武在发射时立即进入冷却。
+    if (type !== 'chrono') {
+      weapon.ready = false;
+      weapon.timer = 0;
+    }
     return true;
   }
 
@@ -226,6 +230,9 @@ export class SuperWeaponManager {
    * 超时空传送。范围内没有己方单位时返回 false。
    */
   chronoShift(targetX, targetY, team) {
+    // 已有待选目的地时不再叠加新的 pending（冷却此时尚未扣除，
+    // 否则 5 秒窗口内重复点击会生成多个待传送队列）。
+    if (this.getPendingChrono(team)) return false;
     // 选择范围内的单位进行传送
     const range = 2;
     const range2 = range * range;
@@ -263,6 +270,12 @@ export class SuperWeaponManager {
    * 完成超时空传送
    */
   completeChronoShift(effect, destX, destY) {
+    // 完成后必须移除 pending：原实现只在超时分支清理，正常完成路径会残留，
+    // 导致 5 秒窗口内可重复取到同一批单位无限传送，且 timer 归零时误报「传送超时取消」。
+    const idx = this.activeEffects.indexOf(effect);
+    if (idx < 0) return false;
+    this.activeEffects.splice(idx, 1);
+
     for (const unit of effect.units) {
       if (!unit.dead) {
         // 传送效果
@@ -282,6 +295,13 @@ export class SuperWeaponManager {
         unit.chronoStun = 60; // 1秒
       }
     }
+    // 单位位置变了，空间索引必须重建，否则射程/溅射查询还用旧坐标
+    this.gameState.spatialDirty = true;
+    // 冷却延到目的地确认后才扣（取消/超时不扣），与 useSuperWeapon 的约定配套
+    const weapons = effect.team === TEAM_PLAYER ? this.playerSuperWeapons : this.enemySuperWeapons;
+    const weapon = weapons.get('chrono');
+    if (weapon) { weapon.ready = false; weapon.timer = 0; }
+    return true;
   }
 
   /**
@@ -541,13 +561,25 @@ export class SuperWeaponManager {
    */
   serialize() {
     const dump = map => Array.from(map.entries()).map(([type, w]) => ({ type, ready: w.ready, timer: w.timer }));
-    return { player: dump(this.playerSuperWeapons), enemy: dump(this.enemySuperWeapons) };
+    // 活跃效果按字段白名单序列化；units 是实体引用，改存 id 由读档时回填。
+    // 旧实现只存冷却，核弹预警/闪电风暴/铁幕/辐射/超时空待传送读档后全部静默丢失。
+    const effects = this.activeEffects.map(e => {
+      const out = {
+        type: e.type, team: e.team,
+        x: e.x, y: e.y,
+        timer: e.timer, maxTimer: e.maxTimer,
+        stage: e.stage, radius: e.radius, damage: e.damage
+      };
+      if (e.units) out.unitIds = e.units.filter(u => u && !u.dead).map(u => u.id);
+      return out;
+    });
+    return { player: dump(this.playerSuperWeapons), enemy: dump(this.enemySuperWeapons), effects: effects };
   }
 
   /**
    * 反序列化（供读档）
    */
-  deserialize(data) {
+  deserialize(data, entityMap) {
     if (!data) return;
     const restore = (arr, map) => {
       if (!arr) return;
@@ -565,5 +597,20 @@ export class SuperWeaponManager {
     };
     restore(data.player, this.playerSuperWeapons);
     restore(data.enemy, this.enemySuperWeapons);
+    // v5 及更早的存档没有 effects 字段，保持旧行为（无活跃效果）
+    this.activeEffects.length = 0;
+    if (!data.effects) return;
+    for (const item of data.effects) {
+      const e = {
+        type: item.type, team: item.team,
+        x: item.x, y: item.y,
+        timer: item.timer || 0, maxTimer: item.maxTimer || 0,
+        stage: item.stage, radius: item.radius, damage: item.damage
+      };
+      e.units = item.unitIds
+        ? item.unitIds.map(id => entityMap && entityMap[id]).filter(Boolean)
+        : [];
+      this.activeEffects.push(e);
+    }
   }
 }

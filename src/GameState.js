@@ -1,4 +1,5 @@
-import { MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY, TILE_SIZE } from './constants.js';
+import { MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY, TILE_SIZE, MISSION_OUTPOSTS } from './constants.js';
+import { createMission, isFinalBaseLocked, isMissionObjective, handleMissionDestroyed, reconcileMission } from './Mission.js';
 import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, FACTION_NAMES, FACTION_ALLIED, FACTION_SOVIET } from './definitions.js';
 import { Entity } from './Entity.js';
 import { GameMap } from './GameMap.js';
@@ -29,6 +30,8 @@ export class GameState {
     this.enemyFaction = null;
     this.gameOver = false;
     this.winner = -1;
+    this.mission = null;
+    this.onMissionEvent = null;
     this.hasRadar = false;
     this.hasTechCenter = false;
     this.controlGroups = {};
@@ -52,37 +55,44 @@ export class GameState {
     this.superWeaponManager = new SuperWeaponManager(this);
   }
 
-  getPlayerBuildings() {
-    if (this._listDirty || !this._playerBuildings) this._playerBuildings = this.entities.filter(e => e.team === TEAM_PLAYER && e.isBuilding && !e.dead);
-    return this._playerBuildings;
+  /**
+   * 四个列表缓存共用一次重建；由 spawn/remove/阵营变更置脏，getter 消费后清除。
+   * 原先主循环每帧强行清 _listDirty，帧末尾生成的单位会让下一帧拿到陈旧列表。
+   */
+  _ensureLists() {
+    if (!this._listDirty && this._playerBuildings) return;
+    const pb = [], eb = [], pu = [], eu = [];
+    for (let i = 0; i < this.entities.length; i++) {
+      const e = this.entities[i];
+      if (e.dead) continue;
+      if (e.team === TEAM_PLAYER) (e.isBuilding ? pb : pu).push(e);
+      else (e.isBuilding ? eb : eu).push(e);
+    }
+    this._playerBuildings = pb; this._enemyBuildings = eb;
+    this._playerUnits = pu; this._enemyUnits = eu;
+    this._listDirty = false;
   }
 
-  getEnemyBuildings() {
-    if (this._listDirty || !this._enemyBuildings) this._enemyBuildings = this.entities.filter(e => e.team === TEAM_ENEMY && e.isBuilding && !e.dead);
-    return this._enemyBuildings;
-  }
-
-  getPlayerUnits() {
-    if (this._listDirty || !this._playerUnits) this._playerUnits = this.entities.filter(e => e.team === TEAM_PLAYER && !e.isBuilding && !e.dead);
-    return this._playerUnits;
-  }
-
-  getEnemyUnits() {
-    if (this._listDirty || !this._enemyUnits) this._enemyUnits = this.entities.filter(e => e.team === TEAM_ENEMY && !e.isBuilding && !e.dead);
-    return this._enemyUnits;
-  }
+  getPlayerBuildings() { this._ensureLists(); return this._playerBuildings; }
+  getEnemyBuildings() { this._ensureLists(); return this._enemyBuildings; }
+  getPlayerUnits() { this._ensureLists(); return this._playerUnits; }
+  getEnemyUnits() { this._ensureLists(); return this._enemyUnits; }
 
   hasBuilding(team, type) {
     return this.entities.some(e => e.team === team && e.type === type && e.built && !e.dead);
   }
 
+  isMissionObjective(target) {
+    return isMissionObjective(this, target);
+  }
+
   /**
    * 精炼厂/基地缓存 —— 采矿车每帧都要找最近的精炼厂，
    * 原实现遍历全部实体（10 车 × 300 实体 = 3000 次/帧）。
-   * 缓存随 _listDirty 失效，候选数量通常 < 10。
+   * 缓存随 _refineryDirty 失效，候选数量通常 < 10。
    */
   getRefineries(team) {
-    // 用独立失效标志而非 _listDirty：后者每帧都会被主循环置 true，
+    // 用独立失效标志而非 _listDirty：精炼厂归属变化（占领）不该依赖实体增删，
     // 挂靠其上会导致每帧重建缓存，反而比全量遍历更慢
     if (this._refineryDirty || !this._refineryCache) {
       this._refineryCache = [[], []];
@@ -169,10 +179,11 @@ export class GameState {
     return e;
   }
 
-  removeEntity(entity) {
+  removeEntity(entity, deathTimer) {
     if (entity.isBuilding) this.map.clearOccupancy(entity);
     entity.dead = true;
-    entity.deathTimer = 45;
+    // 占领/渗透的单位要立刻从画面消失，普通阵亡保留 45 帧尸体
+    entity.deathTimer = deathTimer === undefined ? 45 : deathTimer;
     this.spatialDirty = true;
     this._listDirty = true;
     if (entity.type === 'refinery' || entity.type === 'base') this._refineryDirty = true;
@@ -181,6 +192,9 @@ export class GameState {
     } else {
       if (entity.isBuilding) this.stats.buildingsKilled++; else this.stats.unitsKilled++;
     }
+    // 任何移除路径（变卖、编辑器删除、死亡）都对齐任务状态，
+    // 避免前哨实体消失但 mission.phase 仍停在 outposts 造成主基地永久护盾。
+    reconcileMission(this);
   }
 
   getEntityAt(wx, wy) {
@@ -244,12 +258,13 @@ export class GameState {
     return r;
   }
 
-  addProjectile(from, to, damage, team, type, splash) {
+  addProjectile(from, to, damage, team, type, splash, attacker) {
     const p = {
       x: from.x, y: from.y,
       damage, team, type: type || 'bullet',
       target: to, speed: type === 'shell' ? 5 : (type === 'rocket' ? 5.5 : 8),
-      splash: splash || 0
+      splash: splash || 0,
+      attacker: attacker || null
     };
     if (to.getCenterX) { p.targetX = to.getCenterX(); p.targetY = to.getCenterY(); }
     else { p.targetX = to.x; p.targetY = to.y; }
@@ -285,6 +300,15 @@ export class GameState {
       this.addFloatingText(target.getCenterX(), target.getCenterY() - 14, '无敌', '#8e44ad');
       return;
     }
+    // 主基地由两座前哨供能；护盾未解除时不能跳过战役直接速推。
+    if (isFinalBaseLocked(this, target)) {
+      if (!target.shieldFeedbackTimer) {
+        var remaining = this.mission.outposts.filter(function(o) { return !o.destroyed; }).length;
+        this.addFloatingText(target.getCenterX(), target.getCenterY() - 14, '护盾在线 · 剩余前哨 ' + remaining, '#5dade2');
+        target.shieldFeedbackTimer = 45;
+      }
+      return;
+    }
     target.hp -= dmg;
     target.flashTimer = 5;
     if (attacker && !attacker.dead) {
@@ -297,11 +321,19 @@ export class GameState {
       this.addExplosion(target.getCenterX(), target.getCenterY(), target.isBuilding ? 36 : 30, 'big');
       if (this._playExplosionSound) this._playExplosionSound();
       if (target.type === 'base') {
+        if (this.mission && target.id === this.mission.finalBaseId) this.mission.phase = 'complete';
         this.gameOver = true;
         this.winner = target.team === TEAM_PLAYER ? TEAM_ENEMY : TEAM_PLAYER;
       }
       this.awardKill(attacker || target.lastDamagedBy, target);
+      // 先结算任务再移除实体：removeEntity 会触发 reconcileMission，
+      // 若先移除会把前哨标记为已毁，奖励与敌军反扑事件就丢了。
+      var missionEvent = handleMissionDestroyed(this, target);
       this.removeEntity(target);
+      if (missionEvent) {
+        this.addFloatingText(target.getCenterX(), target.getCenterY() - 20, '+$' + missionEvent.reward, '#f1c40f');
+        if (this.onMissionEvent) this.onMissionEvent(missionEvent);
+      }
     }
   }
 
@@ -311,18 +343,25 @@ export class GameState {
   awardKill(attacker, victim) {
     if (!attacker || attacker.dead || attacker === victim || attacker.isBuilding) return;
     attacker.kills = (attacker.kills || 0) + 1;
+    var oldRank = attacker.veterancy;
     if (attacker.veterancy < 1 && attacker.kills >= 3) attacker.veterancy = 1;
     if (attacker.veterancy < 2 && attacker.kills >= 8) attacker.veterancy = 2;
+    if (attacker.veterancy > oldRank) {
+      // 晋升既有伤害加成，也恢复 35% 生命，让保住老兵成为真实战术选择。
+      attacker.hp = Math.min(attacker.maxHp, attacker.hp + attacker.maxHp * 0.35);
+      this.addFloatingText(attacker.getCenterX(), attacker.getCenterY() - 18,
+        '晋升 ' + '★'.repeat(attacker.veterancy), '#f1c40f');
+    }
   }
 
-  applySplashDamage(x, y, radius, damage, team, attacker) {
+  applySplashDamage(x, y, radius, damage, team, attacker, exclude) {
     this._ensureSpatial();
     const rp = radius * TILE_SIZE;
     const self = this;
     // 半径外扩 3 格以覆盖大建筑的中心偏移。
     // 结算过程中 removeEntity 只置 dead 标记且不会重建索引，故在回调内直接结算是安全的
     this.spatialGrid.forEachInRange(x / TILE_SIZE, y / TILE_SIZE, radius + 3, function (e) {
-      if (e.dead) return;
+      if (e.dead || e === exclude) return;
       if (team >= 0 && e.team === team) return;
       const dx = e.getCenterX() - x, dy = e.getCenterY() - y;
       // falloff 需要真实距离比例，用 sqrt 而非 hypot
@@ -419,5 +458,30 @@ initPlayer() {
     if (difficulty === 'normal') diffMult = 1.2;
     else if (difficulty === 'hard') diffMult = 2.0;
     this.enemyCredits = Math.floor(2500 * diffMult);
+
+    // 两座前哨构成战役的中期目标。驻军会就地防守，前哨被毁后由主循环触发反扑。
+    var objectives = [];
+    for (let oi = 0; oi < MISSION_OUTPOSTS.length; oi++) {
+      const spec = MISSION_OUTPOSTS[oi];
+      const outpost = this.spawnEntity(spec.type, TEAM_ENEMY, spec.x, spec.y);
+      outpost.built = true;
+      outpost.buildProgress = 100;
+      outpost.faction = 'soviet';
+      if (spec.type === 'radar') { outpost.maxHp = 650; outpost.hp = 650; }
+      const defense = this.spawnEntity(spec.defense, TEAM_ENEMY, spec.x + 4, spec.y + 1);
+      defense.built = true;
+      defense.buildProgress = 100;
+      defense.faction = 'soviet';
+      for (let gi = 0; gi < 2; gi++) {
+        const guard = this.spawnEntity('conscript', TEAM_ENEMY, spec.x + 1 + gi, spec.y + 4);
+        guard.faction = 'soviet';
+        guard.guardPos = { x: guard.x, y: guard.y };
+      }
+      const tankGuard = this.spawnEntity('rhino', TEAM_ENEMY, spec.x + 3, spec.y + 4);
+      tankGuard.faction = 'soviet';
+      tankGuard.guardPos = { x: tankGuard.x, y: tankGuard.y };
+      objectives.push({ id: spec.id, label: spec.label, entityId: outpost.id });
+    }
+    this.mission = createMission(objectives, eb.id, difficulty);
   }
 }

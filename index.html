@@ -11,7 +11,7 @@
 <div id="startScreen">
   <h1>RED ALERT</h1>
   <h2>红警网页复刻版</h2>
-  <p class="sub">即时战略 · 摧毁敌方建造厂以获得胜利 · 非官方复刻，与 EA 无关</p>
+  <p class="sub">行动「断链」 · 摧毁前哨、抵御反扑、总攻主基地 · 非官方复刻，与 EA 无关</p>
   <div class="mode-container">
     <div class="mode-card easy" onclick="startGame('easy')">
       <h3>简单</h3>
@@ -54,13 +54,15 @@
   <div class="res-group">
     <div class="res-icon res-unit">★</div>
     <span class="res-label">单位</span>
-    <span class="res-value" id="resUnits">0/25</span>
+    <span class="res-value" id="resUnits">0/60</span>
   </div>
   <span id="gameTime">00:00</span>
   <button id="pauseBtn" onclick="togglePause()">暂停</button>
   <button id="speedBtn" onclick="cycleSpeed()">1×</button>
   <button id="fullscreenBtn" onclick="toggleFullscreen()" title="全屏">⛶</button>
 </div>
+
+<section id="missionPanel" aria-label="作战任务" style="display:none"></section>
 
 <div id="sidebar">
   <div id="sidebarHeader">RED ALERT</div>

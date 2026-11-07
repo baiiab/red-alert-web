@@ -99,19 +99,19 @@ export function performAttack(gameState, attacker, target) {
   else if (attacker.type === 'arty') projType = 'shell';
   
   var from = { x: attacker.getCenterX(), y: attacker.getCenterY() };
-  gameState.addProjectile(from, target, dmg, attacker.team, projType, attacker.splashRadius);
+  gameState.addProjectile(from, target, dmg, attacker.team, projType, attacker.splashRadius, attacker);
 
   // 天启坦克双炮管：并排两发齐射
   if (atkDef && atkDef.dualGun) {
     var from2 = { x: attacker.getCenterX() - 7, y: attacker.getCenterY() };
-    gameState.addProjectile(from2, target, dmg, attacker.team, projType, attacker.splashRadius);
+    gameState.addProjectile(from2, target, dmg, attacker.team, projType, attacker.splashRadius, attacker);
   }
 
   // 播放音效
   if (projType === 'bullet') audioManager.playShoot();
   else if (projType === 'laser') audioManager.playSound(800, 'sine', 0.1, 0.1);
   else if (projType === 'shell' || projType === 'rocket') { 
-    try { setTimeout(function() { audioManager.playSound(180, 'sawtooth', 0.12, 0.06); }, 80); } catch (e) {} 
+    audioManager.schedule(function() { audioManager.playSound(180, 'sawtooth', 0.12, 0.06); }, 80);
   }
 }
 
@@ -121,7 +121,7 @@ export function performBurstShot(gameState, attacker, target) {
   var dmg = attacker.damage;
   if (attacker.veterancy >= 1) dmg = Math.floor(dmg * 1.25);
   var from = { x: attacker.getCenterX() + (Math.random() - 0.5) * 8, y: attacker.getCenterY() + (Math.random() - 0.5) * 8 };
-  gameState.addProjectile(from, target, dmg, attacker.team, 'rocket', 0);
+  gameState.addProjectile(from, target, dmg, attacker.team, 'rocket', 0, attacker);
   audioManager.playShoot();
 }
 
@@ -139,15 +139,17 @@ export function updateProjectiles(gameState) {
     if (p.target && !p.target.dead) {
       if (p.type === 'shell' || p.type === 'tesla') gameState.addExplosion(p.targetX, p.targetY, 20, p.type === 'tesla' ? 'electric' : 'fire');
       else if (p.type === 'rocket') gameState.addExplosion(p.targetX, p.targetY, 16, 'fire');
+      // 直击先结算：原顺序是溅射在前，若溅射先把目标打死，直击伤害会被
+      // damageEntity 的 dead 检查静默吞掉，击杀归属也随之丢失。
+      // 溅射显式排除主目标，避免同一发炮弹对目标重复计伤害。
+      gameState.damageEntity(p.target, p.damage, p.attacker);
       if (p.splash > 0) {
-        gameState.applySplashDamage(p.targetX, p.targetY, p.splash, Math.floor(p.damage * 0.6), p.team);
+        gameState.applySplashDamage(p.targetX, p.targetY, p.splash, Math.floor(p.damage * 0.6), p.team, p.attacker, p.target);
         gameState.addExplosion(p.targetX, p.targetY, p.splash * TILE_SIZE * 0.6, 'big');
       }
-      // 统一伤害入口：扣血/无敌判定/击杀归属/死亡清理
-      gameState.damageEntity(p.target, p.damage);
     } else if (p.splash > 0) {
         gameState.addExplosion(p.targetX, p.targetY, 24, 'fire');
-        gameState.applySplashDamage(p.targetX, p.targetY, p.splash, Math.floor(p.damage * 0.5), p.team);
+        gameState.applySplashDamage(p.targetX, p.targetY, p.splash, Math.floor(p.damage * 0.5), p.team, p.attacker);
       }
       // 保留绘制顺序；swap-remove 在常见 200 弹规模无收益，不为此改变视觉语义。
       gameState.projectiles.splice(i, 1);

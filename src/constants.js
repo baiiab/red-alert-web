@@ -7,6 +7,12 @@ export const FPS = 60;
 export const GRASS = 0, WATER = 1, ORE = 2, ROCK = 3, CONCRETE = 4, SAND = 5, TREE = 6;
 export const TEAM_PLAYER = 0, TEAM_ENEMY = 1;
 
+// 遭遇战前哨：两处方向不同，玩家可自由选择进攻顺序。
+export const MISSION_OUTPOSTS = [
+  { id: 'north', label: '北部雷达前哨', type: 'radar', x: 54, y: 12, defense: 'turret' },
+  { id: 'south', label: '南部装甲前哨', type: 'warFactory', x: 12, y: 54, defense: 'pillbox' }
+];
+
 // 阵营颜色
 export const COLOR_ALLIED = '#4a9fd4', COLOR_ALLIED_DARK = '#1a5276';
 export const COLOR_SOVIET = '#c0392b', COLOR_SOVIET_DARK = '#7b241c';

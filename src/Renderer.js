@@ -1,4 +1,4 @@
-import { TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, GRASS, WATER, ORE, ROCK, CONCRETE, SAND, TREE,
+import { TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, GRASS, WATER, ORE, GEM, ROCK, CONCRETE, SAND, TREE,
          TEAM_PLAYER, TEAM_ENEMY, COLOR_PLAYER, COLOR_PLAYER_DARK, COLOR_ENEMY, COLOR_ENEMY_DARK,
          COLOR_ALLIED, COLOR_ALLIED_DARK, COLOR_SOVIET, COLOR_SOVIET_DARK, TYPE_AIRCRAFT, TYPE_HELICOPTER, TYPE_AIRSHIP } from './constants.js';
 import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, SUPER_WEAPONS, FACTION_ALLIED, FACTION_SOVIET } from './definitions.js';
@@ -20,6 +20,7 @@ export class Renderer {
     this.tileCache = [];
     this.waterCache = [];   // [phaseIdx] → 预渲染水格（含波纹）
     this.oreCache = [];     // [crystals][variant] → 预渲染晶体层（透明底，alpha 由 globalAlpha 控制）
+    this.gemCache = [];     // [crystals][variant] → 蓝色宝石层
     this.minimapTerrainCanvas = null;
     this.minimapTerrainDirty = true;
     this.minimapTerrainFrame = -120;
@@ -80,22 +81,26 @@ export class Renderer {
    * 生成伪随机布局，但本来就是装饰性晶体，4 循环重复与原纹理变体的重复节奏一致，看不出差异。
    * 呼吸明暗（pulse）不改图、用渲染时的 globalAlpha 缩放实现，因此每种晶体数只需 4 张图。
    */
-  _getOreCrystalCanvas(crystals, variant) {
-    var byCount = this.oreCache[crystals];
-    if (!byCount) byCount = this.oreCache[crystals] = [];
+  _getOreCrystalCanvas(crystals, variant, gem) {
+    var cache = gem ? this.gemCache : this.oreCache;
+    var byCount = cache[crystals];
+    if (!byCount) byCount = cache[crystals] = [];
     var c = byCount[variant];
     if (c) return c;
     c = document.createElement('canvas');
     c.width = TILE_SIZE; c.height = TILE_SIZE;
     var tctx = c.getContext('2d');
+    // 原版宝石（Gems）为蓝色晶体，价值约为金色矿石的 3 倍
+    var baseColor = gem ? 'rgb(70,150,255)' : 'rgb(241,196,15)';
+    var hiColor = gem ? 'rgba(190,225,255,0.75)' : 'rgba(255,220,50,0.65)';
     for (var ci = 0; ci < crystals; ci++) {
       var crx = 4 + ((ci * 7 + variant * 3) % 22);
       var cry = 4 + ((ci * 11 + variant * 5) % 22);
-      tctx.fillStyle = 'rgb(241,196,15)';
+      tctx.fillStyle = baseColor;
       tctx.beginPath();
       tctx.moveTo(crx, cry - 5); tctx.lineTo(crx + 4, cry); tctx.lineTo(crx, cry + 5); tctx.lineTo(crx - 4, cry);
       tctx.closePath(); tctx.fill();
-      tctx.fillStyle = 'rgba(255,220,50,0.65)';
+      tctx.fillStyle = hiColor;
       tctx.beginPath();
       tctx.moveTo(crx, cry - 2); tctx.lineTo(crx + 2, cry); tctx.lineTo(crx, cry + 2); tctx.lineTo(crx - 2, cry);
       tctx.closePath(); tctx.fill();
@@ -181,15 +186,16 @@ export class Renderer {
         }
         
         var terrain = gameState.map.terrain[ty][tx];
-        if (terrain === ORE) {
-          // 矿石：不透明底色 + 预渲染晶体层（globalAlpha 实现呼吸脉冲）。
+        if (terrain === ORE || terrain === GEM) {
+          // 矿石/宝石：不透明底色 + 预渲染晶体层（globalAlpha 实现呼吸脉冲）。
           // 原实现每格每帧画 6 个双层菱形（约 14 次 canvas 调用），现降为 1 fillRect + 1 drawImage
-          ctx.fillStyle = '#2d5a1e'; ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
+          var isGem = terrain === GEM;
+          ctx.fillStyle = isGem ? '#1f3550' : '#2d5a1e'; ctx.fillRect(sx, sy, TILE_SIZE, TILE_SIZE);
           var oreAmt = gameState.map.oreAmount[ty][tx];
           var crystals = Math.min(ORE_MAX_CRYSTALS, Math.floor(oreAmt / 100) + 1);
           var pulse = 0.85 + Math.sin(frameCount * 0.08 + tx + ty) * 0.15;
           ctx.globalAlpha = pulse;
-          ctx.drawImage(this._getOreCrystalCanvas(crystals, (tx * 7 + ty * 13) % 4), sx, sy);
+          ctx.drawImage(this._getOreCrystalCanvas(crystals, (tx * 7 + ty * 13) % 4, isGem), sx, sy);
           ctx.globalAlpha = 1;
         } else if (terrain === WATER) {
           // 水面：按相位选预渲染帧。phase 含 tx/ty 项，逐格天然错相
@@ -206,6 +212,7 @@ export class Renderer {
     var sortedE = this.getSortedEntities(gameState);
     for (var ei = 0; ei < sortedE.length; ei++) {
       var e = sortedE[ei];
+      if (e.hidden) continue; // 在运输载具内，不单独绘制
       var ex = e.x * TILE_SIZE;
       var ey2 = e.y * TILE_SIZE;
       var eS = e.size * TILE_SIZE;
@@ -285,6 +292,30 @@ export class Renderer {
         ctx.strokeStyle = 'rgba(142,68,173,' + ivPulse + ')';
         ctx.lineWidth = 2;
         ctx.strokeRect(ex - 3, ey2 - 3, eS + 6, eS + 6);
+      }
+      // 维修中（扳手闪烁）/ 出售中（$ 闪烁）状态图标 —— 对应原版建筑上的维修/出售标记
+      if (e.isBuilding && (e.repairing || e.selling)) {
+        var blink = Math.floor(frameCount / 15) % 2 === 0;
+        if (blink) {
+          ctx.font = 'bold 12px Arial';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(0,0,0,0.6)';
+          ctx.fillText(e.selling ? '$' : '\u{1F527}', ex + 8, ey2 - 9);
+          ctx.fillStyle = e.selling ? '#f1c40f' : '#2ecc71';
+          ctx.fillText(e.selling ? '$' : '\u{1F527}', ex + 7, ey2 - 10);
+          ctx.textAlign = 'left';
+        }
+      }
+      // 部署态美国大兵：脚下一圈沙袋色
+      if (e.deployed) {
+        ctx.strokeStyle = 'rgba(214,196,150,0.9)';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(ex + eS / 2, ey2 + eS - 6, eS / 2 - 2, 0, Math.PI * 2); ctx.stroke();
+      }
+      // 被恐怖机器人寄生：红色小虫标记
+      if (e.parasitedBy) {
+        ctx.fillStyle = '#e74c3c';
+        ctx.beginPath(); ctx.arc(ex + eS - 4, ey2 + 4, 3, 0, Math.PI * 2); ctx.fill();
       }
     }
 
@@ -637,6 +668,7 @@ export class Renderer {
           if (t === GRASS) tCtx.fillStyle = '#2d5a1e';
           else if (t === WATER) tCtx.fillStyle = '#1a5276';
           else if (t === ORE) tCtx.fillStyle = '#c9a800';
+          else if (t === GEM) tCtx.fillStyle = '#4a90e2';
           else if (t === ROCK) tCtx.fillStyle = '#4a5568';
           else if (t === CONCRETE) tCtx.fillStyle = '#3d3d3d';
           else if (t === SAND) tCtx.fillStyle = '#9a7d0a';
@@ -656,9 +688,21 @@ export class Renderer {
       gameState.fogOfWar.render(minimapCtx, mw, mh);
     }
 
-    for (var i = 0; i < gameState.entities.length; i++) {
+    // 原版：没有雷达（或低电力导致雷达离线）时，小地图只剩地形、不显示任何单位
+    var radarOnline = gameState.hasRadar !== false;
+    if (!radarOnline) {
+      minimapCtx.fillStyle = 'rgba(0,0,0,0.45)';
+      minimapCtx.fillRect(0, 0, mw, mh);
+    }
+    var label = document.getElementById('minimapLabel');
+    if (label) {
+      var labelText = radarOnline ? 'MINIMAP' : (gameState.playerLowPower ? 'RADAR OFFLINE \u00b7 \u4f4e\u7535\u529b' : '\u96f7\u8fbe\u672a\u5efa\u6210');
+      if (label.textContent !== labelText) label.textContent = labelText;
+    }
+
+    for (var i = 0; i < gameState.entities.length && radarOnline; i++) {
       var e = gameState.entities[i];
-      if (e.dead) continue;
+      if (e.dead || e.hidden) continue;
       
       // 战争迷雾：小地图上敌方单位只在有视野时显示
       if (gameState.fogOfWar && e.team !== TEAM_PLAYER) {

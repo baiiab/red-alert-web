@@ -1,5 +1,6 @@
-import { TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY, GRASS, WATER, ORE, SAND, CONCRETE, TREE, FPS } from './constants.js';
-import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS } from './definitions.js';
+import { TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY, GRASS, WATER, ORE, SAND, CONCRETE, TREE, FPS, MODE_CLASSIC, MODE_MISSION, FACTION_ALLIED, FACTION_SOVIET } from './constants.js';
+import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, COUNTRIES, FACTION_NAMES, buildTimeOf } from './definitions.js';
+import { categoryOf, defOf } from './BuildQueue.js';
 import { Entity } from './Entity.js';
 import { GameState } from './GameState.js';
 import { Renderer } from './Renderer.js';
@@ -10,10 +11,10 @@ import { AudioManager, audioManager } from './AudioManager.js';
 import { SaveManager } from './SaveManager.js';
 import { setNotifier } from './Notifications.js';
 import { PRISM_LINK_RANGE, GUARD_CHASE_RANGE, REPAIR_BAY_RANGE, REPAIR_BAY_HEAL,
-         SPY_INFILTRATE_DIST, SPY_BLACKOUT_FRAMES, PRODUCER_BUILDINGS } from './GameTuning.js';
+         SPY_INFILTRATE_DIST, SPY_BLACKOUT_FRAMES, PRODUCER_BUILDINGS, SELL_REFUND, SELL_FRAMES } from './GameTuning.js';
 import { pickAttackTarget, countLinkedPrisms, performAttack, performBurstShot,
          updateProjectiles, updateExplosions, updateFloatingTexts, updateSmoke } from './Combat.js';
-import { updateUnitAI, updateHarvesterAI, moveUnit, updateSpyInfiltration } from './UnitAI.js';
+import { updateUnitAI, updateHarvesterAI, moveUnit, updateSpyInfiltration, unloadTransport, deployMCV } from './UnitAI.js';
 import { updateBuildingAI, updateRepairBays, spawnProducedUnit, findProducingBuilding } from './Buildings.js';
 
 // 拆分出去的模块通过该出口弹提示（见 Notifications.js）
@@ -41,8 +42,15 @@ const MAX_SIM_STEPS_PER_RENDER = 15;
 const SW_ACTIVE_PLAYER = new Set();
 const SW_ACTIVE_ENEMY = new Set();
 
-function startGame(diff) {
+// 开局选项：默认沿用旧行为（盟军·美国·断链任务），窗口调用 startGame(diff) 即可
+let gameFaction = FACTION_ALLIED, gameCountry = 'usa', gameMode = MODE_MISSION;
+
+function startGame(diff, opts) {
   difficulty = diff;
+  opts = opts || {};
+  gameFaction = opts.faction || FACTION_ALLIED;
+  gameCountry = opts.country || (gameFaction === FACTION_ALLIED ? 'usa' : 'russia');
+  gameMode = opts.mode || MODE_MISSION;
   canvas = document.getElementById('gameCanvas');
   ctx = canvas.getContext('2d');
   minimapCanvas = document.getElementById('minimapCanvas');
@@ -54,8 +62,9 @@ function startGame(diff) {
   Entity.counter = 0;
   gameState = new GameState();
   gameState._playExplosionSound = function() { audioManager.playExplosion(); };
+  gameState.mode = gameMode;
   gameState.map.generate();
-  gameState.initPlayer();
+  gameState.initPlayer(gameFaction, gameCountry);
   gameState.initEnemy(difficulty);
   camera.x = 3 * TILE_SIZE * camera.zoom - (canvas.width - 300) / 2;
   camera.y = 3 * TILE_SIZE * camera.zoom - canvas.height / 2;
@@ -83,6 +92,7 @@ function startGame(diff) {
     // 适配器：UI 侧按 (type, team) 调用，这里补上 gameState
     findProducingBuilding: function(type, team) { return findProducingBuilding(gameState, type, team); },
     startBuild: startBuild,
+    onCancelBuild: cancelBuildOrProduction,
     playSelectSound: function() { audioManager.playSelect(); },
     playCancelSound: function() { audioManager.playCancel(); },
     findEntityById: findEntityById,
@@ -107,6 +117,13 @@ function startGame(diff) {
     activeAction: activeAction,
     onRepair: repairBuilding,
     onSell: sellBuilding,
+    onPlaceBuilding: function(type, requeue) {
+      // 落地后刷新侧边栏；Shift 连放时把同类型再排进队列（资金不足则静默停止）
+      if (ui) ui._lastBuildListKey = '';
+      if (!requeue || !gameState.buildQueues) return false;
+      var r = gameState.buildQueues[TEAM_PLAYER].queue(gameState, type);
+      return !!r.ok;
+    },
     onNotify: notify,
     onPlayBuildSound: function() { audioManager.playBuild(); },
     onPlayCancelSound: function() { audioManager.playCancel(); },
@@ -115,6 +132,7 @@ function startGame(diff) {
     onShowHelp: function() { ui.showHelp(); },
     onTogglePause: togglePause,
     onCommandStop: commandStop,
+    onDeploy: commandDeploy,
     onSetGroup: setGroup,
     onSelectGroup: selectGroup,
     onCycleTab: function() {
@@ -141,9 +159,24 @@ function startGame(diff) {
   window.__game = gameState;
   window.__input = input;
   window.__ui = ui;
+  updateSideHeader();
   ui.renderGroupBar(gameState);
   ui.updateBuildList(gameState);
   gameLoop(performance.now());
+}
+
+/** 侧边栏抬头显示当前阵营·国家·模式 */
+function updateSideHeader() {
+  var el = document.getElementById('sideFaction');
+  if (!el || !gameState) return;
+  var f = gameState.getFaction(TEAM_PLAYER);
+  var c = gameState.getCountry(TEAM_PLAYER);
+  var text = FACTION_NAMES[f] || 'RED ALERT';
+  if (c && COUNTRIES[c]) text += ' · ' + COUNTRIES[c].name;
+  text += gameState.mode === MODE_CLASSIC ? ' · 遭遇战' : ' · 断链';
+  el.textContent = text;
+  el.style.fontSize = '12px';
+  el.style.letterSpacing = '2px';
 }
 
 function wireMissionCallbacks(gs) {
@@ -300,6 +333,22 @@ function updateEntities() {
     }
   }
   updateRepairBays(gameState, frameCount);
+  updateBuildQueues();
+  // 矿石缓慢再生（内部按 8 秒节流）
+  gameState.map.regrowOre();
+}
+
+/** 侧边栏建造队列：逐帧扣款推进；就绪时提示玩家放置 */
+function updateBuildQueues() {
+  if (!gameState.buildQueues) return;
+  var pq = gameState.buildQueues[TEAM_PLAYER];
+  var done = pq.update(gameState, gameState.playerLowPower);
+  if (done) {
+    var d = defOf(done);
+    notify((d ? d.name : done) + ' 建造完成，点击条目放置', 'info');
+    audioManager.playReady();
+  }
+  gameState.buildQueues[TEAM_ENEMY].update(gameState, gameState.enemyLowPower);
 }
 
 function updateMinimapAlerts() {
@@ -330,9 +379,14 @@ function updateResources() {
       // 注册超级武器（建成即计时，覆盖建造/读档/占领三种来源）
       var bdef = BUILDING_DEFS[e.type];
       if (bdef && bdef.superWeapon) {
-        gameState.superWeaponManager.addSuperWeapon(bdef.superWeapon, e.team);
-        if (e.team === TEAM_PLAYER) SW_ACTIVE_PLAYER.add(bdef.superWeapon);
-        else SW_ACTIVE_ENEMY.add(bdef.superWeapon);
+        // 国家能力（如美国空降兵）只对该国玩家生效
+        var swCountry = gameState.getCountry(e.team);
+        var countryOk = !bdef.superWeaponCountry || !swCountry || swCountry === bdef.superWeaponCountry;
+        if (countryOk) {
+          gameState.superWeaponManager.addSuperWeapon(bdef.superWeapon, e.team);
+          if (e.team === TEAM_PLAYER) SW_ACTIVE_PLAYER.add(bdef.superWeapon);
+          else SW_ACTIVE_ENEMY.add(bdef.superWeapon);
+        }
       }
     } else if (e.team === TEAM_PLAYER) uc++;
   }
@@ -346,9 +400,18 @@ function updateResources() {
   gameState.enemyPower = ep;
   gameState.enemyPowerUse = epU;
   gameState.playerUnitCount = uc;
-  gameState.hasRadar = gameState.hasBuilding(TEAM_PLAYER, 'radar');
+  // 低电力（原版 Low Power）：生产减速一半、雷达离线、磁暴线圈停摆
+  gameState.playerLowPower = pp < ppU;
+  gameState.enemyLowPower = ep < epU;
+  // 雷达：需要雷达建筑（盟军空指部/苏军雷达站）且电力充足
+  var radarUp = gameState.hasBuilding(TEAM_PLAYER, 'radar') || gameState.hasBuilding(TEAM_PLAYER, 'airforceHQ');
+  gameState.hasRadar = radarUp && !gameState.playerLowPower;
   gameState.hasTechCenter = gameState.hasBuilding(TEAM_PLAYER, 'alliedTech') || gameState.hasBuilding(TEAM_PLAYER, 'sovietTech');
-  if (gameState.playerPower < gameState.playerPowerUse && gameState.lowPowerAlertCooldown === 0) {
+  // 间谍卫星：建成后全图永久可见
+  if (gameState.fogOfWar) gameState.fogOfWar.setSatellite(gameState.hasBuilding(TEAM_PLAYER, 'spySatellite'));
+  // 经典遭遇战：按「全部建筑」判胜负（每 15 帧一次足够）
+  if (gameState.mode === MODE_CLASSIC) gameState.checkClassicVictory();
+  if (gameState.playerLowPower && gameState.lowPowerAlertCooldown === 0) {
     notify('\u8b66\u544a: \u7535\u529b\u4e0d\u8db3\uff01', 'warn');
     audioManager.playAlert();
     gameState.lowPowerAlertCooldown = 600;
@@ -362,13 +425,18 @@ function updateEnemyAI() {
 function startBuild(type, team) {
   var def = BUILDING_DEFS[type] || DEFENSE_DEFS[type] || UNIT_DEFS[type];
   if (!def) return;
-  if (team === TEAM_PLAYER && !gameState.canBuild(type, team)) {
-    var reason = gameState.getBuildReason(type, team);
-    notify(reason, 'warn');
-    audioManager.playCancel();
-    return;
+  // 已就绪的侧边栏条目：即使前置建筑刚被拆也能放下去（原版就绪建筑不会被回收）
+  var readySlot = (team === TEAM_PLAYER && gameState.buildQueues && def.category !== 'units')
+    ? gameState.buildQueues[TEAM_PLAYER].readyType(def.category) : null;
+  if (readySlot !== type) {
+    if (team === TEAM_PLAYER && !gameState.canBuild(type, team)) {
+      var reason = gameState.getBuildReason(type, team);
+      notify(reason, 'warn');
+      audioManager.playCancel();
+      return;
+    }
+    if (!gameState.canBuild(type, team)) return;
   }
-  if (!gameState.canBuild(type, team)) return;
   if (def.category === 'units') {
     var pb = findProducingBuilding(gameState, type, team);
     if (!pb) { notify('\u6ca1\u6709\u53ef\u7528\u7684\u751f\u4ea7\u5efa\u7b51', 'warn'); return; }
@@ -383,14 +451,68 @@ function startBuild(type, team) {
     }
     if (team === TEAM_PLAYER) { gameState.playerCredits -= def.cost; pb.producing = type; pb.produceProgress = 0; notify('\u5f00\u59cb\u8bad\u7ec3 ' + def.name, 'info'); }
   } else if (team === TEAM_PLAYER) {
-    if (input) {
-      input._callbacks.placingBuilding = true;
-      input._callbacks.placingType = type;
+    // 红警2 流程：先在侧边栏里造（逐帧扣款），造好后再点击条目进入放置模式
+    var category = def.category;
+    var bq = gameState.buildQueues[TEAM_PLAYER];
+    var readyType = bq.readyType(category);
+    if (readyType === type) {
+      if (input) {
+        input._callbacks.placingBuilding = true;
+        input._callbacks.placingType = type;
+      }
+      placingBuilding = true;
+      placingType = type;
+      notify('点击地图放置 ' + def.name + '，右键/ESC 取消', 'info');
+      return;
     }
-    placingBuilding = true;
-    placingType = type;
-    notify('\u70b9\u51fb\u5730\u56fe\u653e\u7f6e ' + def.name + '\uff0cESC \u53d6\u6d88', 'info');
+    if (readyType) { notify('先放置已就绪的 ' + defOf(readyType).name, 'warn'); audioManager.playCancel(); return; }
+    var qr = bq.queue(gameState, type);
+    if (qr.ok) notify('开始建造 ' + def.name, 'info');
+    else { notify(qr.reason || '无法建造', 'warn'); audioManager.playCancel(); }
   }
+}
+
+/** 右键侧边栏条目：取消建造并退还已付款 */
+function cancelBuild(type) {
+  var def = defOf(type);
+  if (!def || !gameState.buildQueues) return false;
+  var bq = gameState.buildQueues[TEAM_PLAYER];
+  var slot = bq.slots[def.category];
+  if (!slot || slot.type !== type) return false;
+  var refund = bq.cancel(gameState, def.category);
+  if (refund > 0) notify('已取消 ' + def.name + '，退还 $' + Math.floor(refund), 'info');
+  else notify('已取消 ' + def.name, 'info');
+  if (ui) ui._lastBuildListKey = '';
+  return true;
+}
+
+/**
+ * 侧边栏条目右键：建筑/防御 → 取消侧边栏队列并退还已付款；
+ * 单位 → 取消一台（正在生产的或队列里最后一台）并全额退款。
+ */
+function cancelBuildOrProduction(type, team) {
+  if (team !== TEAM_PLAYER) return false;
+  var def = BUILDING_DEFS[type] || DEFENSE_DEFS[type] || UNIT_DEFS[type];
+  if (!def) return false;
+  if (def.category !== 'units') return cancelBuild(type);
+  var pb = findProducingBuilding(gameState, type, team);
+  if (!pb) return false;
+  if (pb.producing === type) {
+    gameState.playerCredits += def.cost;
+    pb.producing = null; pb.produceProgress = 0;
+    // 队列里的下一台接上
+    if (pb.productionQueue.length > 0) { pb.producing = pb.productionQueue.shift(); }
+    notify('已取消 ' + def.name + '，退还 $' + def.cost, 'info');
+  } else {
+    var idx = pb.productionQueue.lastIndexOf(type);
+    if (idx < 0) return false;
+    pb.productionQueue.splice(idx, 1);
+    gameState.playerCredits += def.cost;
+    notify('已取消 ' + def.name + '，退还 $' + def.cost, 'info');
+  }
+  audioManager.playCancel();
+  if (ui) ui._lastBuildListKey = '';
+  return true;
 }
 
 function toggleAction(action) {
@@ -443,29 +565,55 @@ function fireSuperWeapon(type, mapX, mapY) {
 }
 
 function sellBuilding(b) {
-  var def = BUILDING_DEFS[b.type] || DEFENSE_DEFS[b.type];
-  if (!def || b.type === 'base') { notify('\u8be5\u5efa\u7b51\u65e0\u6cd5\u51fa\u552e', 'warn'); return; }
-  var refund = Math.floor(def.cost * 0.5 * (b.hp / b.maxHp));
-  gameState.playerCredits += refund;
-  notify('\u51fa\u552e ' + b.name + ' \u56de\u6536 $' + refund, 'info');
-  gameState.addFloatingText(b.getCenterX(), b.getCenterY() - 10, '+$' + refund, '#f1c40f');
-  gameState.addExplosion(b.getCenterX(), b.getCenterY(), 30, 'big');
-  gameState.removeEntity(b);
+  var def = defOf(b.type);
+  if (!def || b.type === 'base') { notify('建造厂无法出售', 'warn'); return; }
+  if (b.selling) return;
+  // 原版：出售返还造价的 50% × 剩余血量比例，建筑在约 1.5 秒内逐帧「拆掉」并分期到账
+  b.selling = true;
+  b.repairing = false;
+  b.sellTimer = SELL_FRAMES;
+  b.sellRefund = Math.floor(def.cost * SELL_REFUND * (b.hp / b.maxHp));
+  if (b.producing) {
+    // 生产中的单位按进度退款
+    var pd = UNIT_DEFS[b.producing];
+    if (pd) b.sellRefund += Math.floor(pd.cost * (b.produceProgress / 100));
+    b.producing = null; b.produceProgress = 0;
+    b.productionQueue.length = 0;
+  }
+  notify('出售 ' + b.name + '，回收 $' + b.sellRefund, 'info');
+  gameState.addFloatingText(b.getCenterX(), b.getCenterY() - 10, '+$' + b.sellRefund, '#f1c40f');
   audioManager.playBuild();
 }
 
 function repairBuilding(b) {
-  if (b.hp >= b.maxHp) { notify('\u8be5\u5efa\u7b51\u65e0\u9700\u4fee\u7406', 'info'); return; }
-  var def = BUILDING_DEFS[b.type] || DEFENSE_DEFS[b.type];
-  if (!def) return;
-  var damage = b.maxHp - b.hp;
-  var cost = Math.ceil(def.cost * damage / b.maxHp * 0.6);
-  if (gameState.playerCredits < cost) { notify('\u8d44\u91d1\u4e0d\u8db3\uff0c\u9700\u8981 $' + cost, 'warn'); return; }
-  gameState.playerCredits -= cost;
-  b.hp = b.maxHp;
-  gameState.addFloatingText(b.getCenterX(), b.getCenterY() - 10, '\u4fee\u590d\uff01', '#2ecc71');
-  notify(b.name + ' \u5df2\u4fee\u590d (\u82b1\u8d39 $' + cost + ')', 'info');
-  audioManager.playBuild();
+  // 原版：扳手是开关。开启后逐帧回血并扣钱，满血/没钱自动停，挨打中断
+  if (b.selling) return;
+  if (b.hp >= b.maxHp && !b.repairing) { notify(b.name + ' 无需修理', 'info'); return; }
+  b.repairing = !b.repairing;
+  if (b.repairing) notify(b.name + ' 开始维修（按修复量计费）', 'info');
+  else notify(b.name + ' 已停止维修', 'info');
+  audioManager.playSelect();
+}
+
+/** D 键：美国大兵架设/收起沙袋；基地车展开；运输载具卸载 */
+function commandDeploy() {
+  var sel = input ? input._callbacks.selectedUnits : selectedUnits;
+  if (sel.length === 0) return;
+  var deployed = 0, undeployed = 0, unloaded = 0, mcv = 0;
+  sel.forEach(function(u) {
+    if (u.dead) return;
+    if (u.isMCV) { if (deployMCV(gameState, u)) mcv++; return; }
+    if (u.transport > 0 && u.cargo.length > 0) { if (unloadTransport(gameState, u).length > 0) unloaded++; return; }
+    if (u.canDeploy) {
+      u.applyDeployState(!u.deployed);
+      if (u.deployed) deployed++; else undeployed++;
+    }
+  });
+  if (mcv) notify('基地车已展开为建造厂', 'info');
+  else if (unloaded) notify('乘员已卸载', 'info');
+  else if (deployed) notify('已架设沙袋：射程 +2、火力翻倍，再按 D 收起', 'info');
+  else if (undeployed) notify('已收起沙袋，恢复移动', 'info');
+  else notify('选中单位没有可部署能力', 'info');
 }
 
 function togglePause() {
@@ -635,12 +783,15 @@ function loadGame() {
   }
   document.getElementById('startScreen').style.display = 'none';
   document.getElementById('gameOver').style.display = 'none';
+  updateSideHeader();
   ui.renderGroupBar(gameState);
   ui.updateBuildList(gameState);
   notify('\u6e38\u620f\u5df2\u8bfb\u6863', 'info');
   audioManager.playBuild();
 }
 
+// 调试/测试钩子：停掉当前游戏循环（测试套件在一进程内反复启动多局时需要）
+window.stopGame = function() { gameRunning = false; };
 window.startGame = startGame;
 window.togglePause = togglePause;
 window.cycleSpeed = cycleSpeed;
@@ -649,6 +800,8 @@ window.showHelp = showHelp;
 window.hideHelp = hideHelp;
 window.toggleAction = toggleAction;
 window.commandStop = commandStop;
+window.commandDeploy = commandDeploy;
+window.cancelBuild = cancelBuild;
 window.switchTab = function(tab) { ui.switchTab(tab); };
 window.saveGame = saveGame;
 window.loadGame = loadGame;

@@ -1,4 +1,5 @@
-import { MAP_WIDTH, MAP_HEIGHT, GRASS, WATER, ORE, ROCK, CONCRETE, SAND, TREE, MISSION_OUTPOSTS } from './constants.js';
+import { MAP_WIDTH, MAP_HEIGHT, GRASS, WATER, ORE, GEM, ROCK, CONCRETE, SAND, TREE, MISSION_OUTPOSTS } from './constants.js';
+import { ORE_REGROW_INTERVAL, ORE_REGROW_SPREADS, ORE_REGROW_TOPUP, ORE_TILE_MAX, ORE_FIELD_RADIUS, GEM_VALUE_MULT } from './GameTuning.js';
 
 // 八方向邻居偏移（模块级常量，避免每次寻路重建数组）
 const DIRS = new Int8Array([-1, 0, 1, 0, 0, -1, 0, 1, -1, -1, -1, 1, 1, -1, 1, 1]);
@@ -17,8 +18,10 @@ export class GameMap {
     this.terrain = [];
     this.oreAmount = [];
     this.occupancy = [];
-    this._orePositions = null; // 矿石位置缓存
+    this._orePositions = null; // 矿石位置缓存（含宝石）
     this._oreDirty = true;
+    this._oreFields = [];      // 矿脉中心：矿石再生只在这些中心附近发生，避免满地长矿
+    this._regrowTimer = 0;
     this._region = null;        // 静态地形连通区域（延迟到 generate/recomputeRegions 计算）
     this._regionCount = 0;
     // 寻路每帧预算：0 表示不限。由主循环每帧调用 resetPathBudget() 重置
@@ -122,6 +125,7 @@ export class GameMap {
       cx = 6 + Math.floor(Math.random() * (MAP_WIDTH - 12));
       cy = 6 + Math.floor(Math.random() * (MAP_HEIGHT - 12));
       r = 2 + Math.floor(Math.random() * 3);
+      this._oreFields.push({ x: cx, y: cy });
       for (i = -r; i <= r; i++) for (j = -r; j <= r; j++) {
         if (i * i + j * j <= r * r) { nx = cx + j; ny = cy + i;
           if (nx >= 0 && nx < MAP_WIDTH && ny >= 0 && ny < MAP_HEIGHT && this.terrain[ny][nx] === GRASS) {
@@ -129,12 +133,38 @@ export class GameMap {
         }
       }
     }
+    // 宝石：比矿石稀少得多的小矿脉，单位价值约为矿石的 3 倍（原版 Gems）
+    for (k = 0; k < 4; k++) {
+      cx = 8 + Math.floor(Math.random() * (MAP_WIDTH - 16));
+      cy = 8 + Math.floor(Math.random() * (MAP_HEIGHT - 16));
+      r = 1 + Math.floor(Math.random() * 2);
+      for (i = -r; i <= r; i++) for (j = -r; j <= r; j++) {
+        if (i * i + j * j <= r * r) { nx = cx + j; ny = cy + i;
+          if (nx >= 0 && nx < MAP_WIDTH && ny >= 0 && ny < MAP_HEIGHT && this.terrain[ny][nx] === GRASS) {
+            this.terrain[ny][nx] = GEM; this.oreAmount[ny][nx] = 300 + Math.floor(Math.random() * 300); }
+        }
+      }
+    }
     this._clearArea(0, 0, 14, 14);
     this._setConcrete(3, 3, 3, 3);
     this._placeOreNear(10, 5, 5, 600, 1000);
+    this._oreFields.push({ x: 10, y: 5 });
     this._clearArea(MAP_WIDTH - 14, MAP_HEIGHT - 14, 14, 14);
     this._setConcrete(MAP_WIDTH - 7, MAP_HEIGHT - 7, 3, 3);
     this._placeOreNear(MAP_WIDTH - 12, MAP_HEIGHT - 8, 5, 600, 1000);
+    this._oreFields.push({ x: MAP_WIDTH - 12, y: MAP_HEIGHT - 8 });
+    // 一处中立宝石脉：地图中部，双方都要争
+    {
+      const gx = Math.floor(MAP_WIDTH / 2) + Math.floor(Math.random() * 6) - 3;
+      const gy = Math.floor(MAP_HEIGHT / 2) + Math.floor(Math.random() * 6) - 3;
+      for (i = -1; i <= 1; i++) for (j = -1; j <= 1; j++) {
+        if (Math.abs(i) + Math.abs(j) <= 1) {
+          nx = gx + j; ny = gy + i;
+          if (this.terrain[ny] && this.terrain[ny][nx] === GRASS) { this.terrain[ny][nx] = GEM; this.oreAmount[ny][nx] = 400; }
+        }
+      }
+      this._oreFields.push({ x: gx, y: gy });
+    }
     // 前哨区域固定清空，避免任务建筑刷进水面、岩石或矿区。
     for (let oi = 0; oi < MISSION_OUTPOSTS.length; oi++) {
       const op = MISSION_OUTPOSTS[oi];
@@ -188,10 +218,68 @@ export class GameMap {
       const tx = x + j, ty = y + i;
       if (tx < 0 || tx >= MAP_WIDTH || ty < 0 || ty >= MAP_HEIGHT) return false;
       const t = this.terrain[ty][tx];
-      if (t === WATER || t === ROCK || t === ORE || t === TREE) return false;
+      if (t === WATER || t === ROCK || t === ORE || t === GEM || t === TREE) return false;
       if (this.occupancy[ty][tx]) return false;
     }
     return true;
+  }
+
+  /** 该格是否为可采集矿物（矿石或宝石） */
+  static isMinable(t) { return t === ORE || t === GEM; }
+
+  /** 单位矿物价值倍率：宝石 = 矿石 × GEM_VALUE_MULT */
+  oreValueMultAt(x, y) {
+    if (y < 0 || y >= MAP_HEIGHT || x < 0 || x >= MAP_WIDTH) return 1;
+    return this.terrain[y][x] === GEM ? GEM_VALUE_MULT : 1;
+  }
+
+  /**
+   * 矿石再生（原版 ore 会在既有矿脉边缘缓慢生长，宝石长得更慢）。
+   * 主循环每帧调用，内部按 ORE_REGROW_INTERVAL 节流：
+   *  - 扩散：在矿脉中心附近随机选点，若为草地且紧邻矿物、且无建筑，则生成同类矿物（储量 50）
+   *  - 补充：给储量未满的既有矿格 +50（上限 ORE_TILE_MAX）
+   * 返回本次实际新增的矿格数（测试用）。
+   */
+  regrowOre() {
+    if (this._oreDirty || !this._orePositions) this._buildOreCache();
+    if (++this._regrowTimer < ORE_REGROW_INTERVAL) return 0;
+    this._regrowTimer = 0;
+    let grown = 0;
+    const W = MAP_WIDTH, H = MAP_HEIGHT;
+    const nearMinable = (x, y) => {
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DIRS[d * 2], ny = y + DIRS[d * 2 + 1];
+        if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+        if (GameMap.isMinable(this.terrain[ny][nx]) && this.oreAmount[ny][nx] > 0) return this.terrain[ny][nx];
+      }
+      return 0;
+    };
+    if (this._oreFields.length > 0) {
+      for (let s = 0; s < ORE_REGROW_SPREADS; s++) {
+        const f = this._oreFields[Math.floor(Math.random() * this._oreFields.length)];
+        const ox = Math.floor(Math.random() * (ORE_FIELD_RADIUS * 2 + 1)) - ORE_FIELD_RADIUS;
+        const oy = Math.floor(Math.random() * (ORE_FIELD_RADIUS * 2 + 1)) - ORE_FIELD_RADIUS;
+        const x = f.x + ox, y = f.y + oy;
+        if (x < 1 || x >= W - 1 || y < 1 || y >= H - 1) continue;
+        if (this.terrain[y][x] !== GRASS || this.occupancy[y][x]) continue;
+        const kind = nearMinable(x, y);
+        if (!kind) continue;
+        // 宝石扩散概率减半：原版宝石更稀少、长得更慢
+        if (kind === GEM && Math.random() < 0.5) continue;
+        this.terrain[y][x] = kind;
+        this.oreAmount[y][x] = 50;
+        this._orePositions.push({ x, y });
+        grown++;
+      }
+    }
+    const n = this._orePositions.length;
+    for (let t = 0; t < ORE_REGROW_TOPUP && n > 0; t++) {
+      const p = this._orePositions[Math.floor(Math.random() * n)];
+      if (this.oreAmount[p.y][p.x] > 0 && this.oreAmount[p.y][p.x] < ORE_TILE_MAX) {
+        this.oreAmount[p.y][p.x] = Math.min(ORE_TILE_MAX, this.oreAmount[p.y][p.x] + 50);
+      }
+    }
+    return grown;
   }
 
   isNearBuilding(x, y, size, team) {
@@ -223,7 +311,7 @@ export class GameMap {
     this._orePositions = [];
     for (var i = 0; i < MAP_HEIGHT; i++) {
       for (var j = 0; j < MAP_WIDTH; j++) {
-        if (this.terrain[i][j] === ORE && this.oreAmount[i][j] > 0) {
+        if (GameMap.isMinable(this.terrain[i][j]) && this.oreAmount[i][j] > 0) {
           this._orePositions.push({ x: j, y: i });
         }
       }
@@ -239,6 +327,15 @@ export class GameMap {
         break;
       }
     }
+  }
+
+  /** 统计某类矿物的格数（测试/统计用） */
+  countMinable(kind) {
+    let n = 0;
+    for (let y = 0; y < MAP_HEIGHT; y++) for (let x = 0; x < MAP_WIDTH; x++) {
+      if (this.terrain[y][x] === kind && this.oreAmount[y][x] > 0) n++;
+    }
+    return n;
   }
 
   findNearestOre(x, y) {

@@ -23,6 +23,16 @@ export class FogOfWar {
     this.fogCtx = null;
     this.fogImageData = null;
     this._dirty = true;
+    // 间谍卫星（原版 Spy Satellite Uplink）：建成后全图永久可见
+    this.satellite = false;
+  }
+
+  /** 开/关间谍卫星全图视野 */
+  setSatellite(on) {
+    on = !!on;
+    if (this.satellite === on) return;
+    this.satellite = on;
+    this._dirty = true;
   }
 
   _ensureCanvas() {
@@ -56,11 +66,15 @@ export class FogOfWar {
 
     for (let i = 0; i < entities.length; i++) {
       const e = entities[i];
-      if (e.dead || !e.built || e.team !== TEAM_PLAYER) continue;
+      if (e.dead || e.hidden || !e.built || e.team !== TEAM_PLAYER) continue;
       const sightRange = this._getSightRange(e);
       const centerX = e.x + (e.isBuilding ? e.size / 2 : 0.5);
       const centerY = e.y + (e.isBuilding ? e.size / 2 : 0.5);
       this._revealArea(centerX, centerY, sightRange, next);
+    }
+    if (this.satellite) {
+      // 半径取对角线长度即可覆盖全图
+      this._revealArea(MAP_WIDTH / 2, MAP_HEIGHT / 2, Math.ceil(Math.sqrt(MAP_WIDTH * MAP_WIDTH + MAP_HEIGHT * MAP_HEIGHT) / 2) + 1, next);
     }
 
     for (let i = 0; i < n; i++) {
@@ -83,10 +97,13 @@ export class FogOfWar {
     if (entity.isBuilding) {
       switch (entity.type) {
         case 'base': return 10;
-        case 'radar': return 15;
+        case 'radar':
+        case 'airforceHQ': return 15;
         case 'turret':
         case 'aaGun':
-        case 'tesla': return 8;
+        case 'tesla':
+        case 'grandCannon': return 8;
+        case 'spySatellite': return 8;
         default: return 6;
       }
     } else {

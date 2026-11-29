@@ -1,11 +1,25 @@
-import { MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY, TILE_SIZE, MISSION_OUTPOSTS } from './constants.js';
+import { MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY, TILE_SIZE, MISSION_OUTPOSTS, START_CREDITS, MODE_MISSION, MODE_CLASSIC, CONCRETE, FACTION_ALLIED, FACTION_SOVIET } from './constants.js';
 import { createMission, isFinalBaseLocked, isMissionObjective, handleMissionDestroyed, reconcileMission } from './Mission.js';
-import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, FACTION_NAMES, FACTION_ALLIED, FACTION_SOVIET } from './definitions.js';
+import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, FACTION_NAMES, COUNTRIES } from './definitions.js';
 import { Entity } from './Entity.js';
 import { GameMap } from './GameMap.js';
 import { SpatialGrid } from './SpatialGrid.js';
 import { FogOfWar } from './FogOfWar.js';
 import { SuperWeaponManager } from './SuperWeapon.js';
+import { createBuildQueues, defOf } from './BuildQueue.js';
+import { RISE_SECONDS } from './GameTuning.js';
+
+// 各阵营的开局/建造表：敌方 AI 与玩家开局共用，避免两处各写一份
+export const FACTION_KIT = {
+  [FACTION_ALLIED]: {
+    power: 'powerPlant', harvester: 'harvester', basicInfantry: 'infantry', basicTank: 'grizzly',
+    radar: 'airforceHQ', tech: 'alliedTech', air: 'airforceHQ',
+  },
+  [FACTION_SOVIET]: {
+    power: 'sovietPower', harvester: 'warMiner', basicInfantry: 'conscript', basicTank: 'rhino',
+    radar: 'radar', tech: 'sovietTech', air: 'airfield',
+  },
+};
 
 export class GameState {
   constructor() {
@@ -16,18 +30,25 @@ export class GameState {
     this.floatingTexts = [];
     this.smokeParticles = [];
     this.minimapAlerts = [];
-    this.playerCredits = 15000;
+    // 原版遭遇战默认初始资金 $10000
+    this.playerCredits = START_CREDITS;
     this.enemyCredits = 1500;
     this.playerPower = 0;
     this.playerPowerUse = 0;
     this.enemyPower = 0;
     this.enemyPowerUse = 0;
+    // 低电力标记：由主循环每 15 帧统计；为 true 时生产减速一半、雷达离线
+    this.playerLowPower = false;
+    this.enemyLowPower = false;
     this.playerUnitCount = 0;
     // 红警2 水平的单位上限。原先写死 30，而开局就占 12 个（6步兵+3坦克+3采矿车），
     // 造十来个人就满了，表现为「一段时间后造不出兵」
     this.playerUnitMax = 60;
     this.playerFaction = null;
     this.enemyFaction = null;
+    this.playerCountry = null;
+    this.enemyCountry = null;
+    this.mode = MODE_MISSION;
     this.gameOver = false;
     this.winner = -1;
     this.mission = null;
@@ -53,6 +74,8 @@ export class GameState {
     this._refineryDirty = true;
     this.fogOfWar = new FogOfWar();
     this.superWeaponManager = new SuperWeaponManager(this);
+    // 侧边栏建造队列：[玩家, 敌方]
+    this.buildQueues = createBuildQueues();
   }
 
   /**
@@ -64,7 +87,7 @@ export class GameState {
     const pb = [], eb = [], pu = [], eu = [];
     for (let i = 0; i < this.entities.length; i++) {
       const e = this.entities[i];
-      if (e.dead) continue;
+      if (e.dead || e.hidden) continue; // hidden：在运输载具内
       if (e.team === TEAM_PLAYER) (e.isBuilding ? pb : pu).push(e);
       else (e.isBuilding ? eb : eu).push(e);
     }
@@ -115,9 +138,17 @@ export class GameState {
     return team === TEAM_PLAYER ? this.playerFaction : this.enemyFaction;
   }
 
+  /** 获取某支队伍所选国家（原版 9 国），决定特色单位是否可造 */
+  getCountry(team) {
+    return team === TEAM_PLAYER ? this.playerCountry : this.enemyCountry;
+  }
+
   /**
    * 统一的建造前置校验 —— canBuild 与 getBuildReason 共用同一份逻辑，
    * 避免两处各自维护导致漂移。返回 { ok, reason }，ok 为 true 时 reason 为空串。
+   *
+   * 注意（对齐原版）：低电力不再「禁止建造」——原版只让生产变慢、雷达离线，
+   * 玩家照样可以造东西。原先「电力不足就不让造」并不符合红警2。
    */
   checkBuildGate(type, team) {
     const def = BUILDING_DEFS[type] || DEFENSE_DEFS[type] || UNIT_DEFS[type];
@@ -129,8 +160,19 @@ export class GameState {
       return { ok: false, reason: (FACTION_NAMES[def.faction] || def.faction) + '专属单位' };
     }
 
+    // 国家限制：某国专属的单位/建筑（韩国黑鹰、法国巨炮……）
+    if (def.country) {
+      const country = this.getCountry(team);
+      if (country && country !== def.country) {
+        return { ok: false, reason: (COUNTRIES[def.country] ? COUNTRIES[def.country].name : def.country) + '专属' };
+      }
+    }
+
     const credits = team === TEAM_PLAYER ? this.playerCredits : this.enemyCredits;
-    if (credits < def.cost) return { ok: false, reason: '资金不足 (需要 $' + def.cost + ')' };
+    // 建筑走侧边栏逐帧扣款，不要求一次性付清
+    const needAllUpFront = def.category === 'units';
+    if (needAllUpFront && credits < def.cost) return { ok: false, reason: '资金不足 (需要 $' + def.cost + ')' };
+    if (!needAllUpFront && credits <= 0) return { ok: false, reason: '资金不足' };
 
     if (def.requires) {
       for (let i = 0; i < def.requires.length; i++) {
@@ -140,16 +182,26 @@ export class GameState {
         }
       }
     }
+    // 「任一即可」的前置组：如 兵营需要 盟军发电厂 或 苏联发电厂
+    if (def.requiresAnyOf) {
+      for (let g = 0; g < def.requiresAnyOf.length; g++) {
+        const group = def.requiresAnyOf[g];
+        let any = false;
+        for (let k = 0; k < group.length; k++) if (this.hasBuilding(team, group[k])) { any = true; break; }
+        if (!any) {
+          const names = group.map(t => (BUILDING_DEFS[t] || {}).name || t).join('/');
+          return { ok: false, reason: '需要 ' + names };
+        }
+      }
+    }
+    // 需要任一作战实验室（基地车）
+    if (def.requiresAnyTech && !this.hasBuilding(team, 'alliedTech') && !this.hasBuilding(team, 'sovietTech')) {
+      return { ok: false, reason: '需要 作战实验室' };
+    }
 
     if (def.category === 'units' && team === TEAM_PLAYER) {
       if (this.playerUnitCount >= this.playerUnitMax) {
         return { ok: false, reason: '单位上限已满 (' + this.playerUnitCount + '/' + this.playerUnitMax + ')' };
-      }
-      if (this.playerPower - this.playerPowerUse < 0) return { ok: false, reason: '电力不足' };
-    }
-    if ((def.category === 'buildings' || def.category === 'defenses') && team === TEAM_PLAYER) {
-      if (def.powerUse > 0 && (this.playerPower - this.playerPowerUse) < def.powerUse) {
-        return { ok: false, reason: '电力不足 (需要 ' + def.powerUse + '⚡)' };
       }
     }
     return { ok: true, reason: '' };
@@ -169,6 +221,18 @@ export class GameState {
     return this.checkBuildGate(type, team).ok;
   }
 
+  /** 建造列表里是否应显示该条目：阵营 + 国家双过滤（海军当前无水域玩法，不显示） */
+  isListedFor(type, team) {
+    const def = BUILDING_DEFS[type] || DEFENSE_DEFS[type] || UNIT_DEFS[type];
+    if (!def) return false;
+    if (def.type === 'naval') return false;
+    const faction = this.getFaction(team);
+    if (def.faction && faction && def.faction !== faction) return false;
+    const country = this.getCountry(team);
+    if (def.country && country && country !== def.country) return false;
+    return true;
+  }
+
   spawnEntity(type, team, x, y) {
     const e = new Entity(type, team, x, y);
     this.entities.push(e);
@@ -176,10 +240,58 @@ export class GameState {
     this.spatialDirty = true;
     this._listDirty = true;
     if (e.type === 'refinery' || e.type === 'base') this._refineryDirty = true;
+    // 单位继承所属队伍的阵营（建筑上色、阵营限制都用 faction）
+    if (!e.isBuilding && !e.faction) e.faction = this.getFaction(team);
     return e;
   }
 
-  removeEntity(entity, deathTimer) {
+  /**
+   * 侧边栏就绪建筑的落地（红警2：放下去后建筑在 2 秒内「升起」，血量从 10% 升到 100%）。
+   * 校验通过后生成实体并置为升起态；调用方负责消费队列条目。
+   * 返回实体或 null。
+   */
+  placeBuilding(type, team, x, y) {
+    const def = defOf(type);
+    if (!def) return null;
+    x = Math.floor(x); y = Math.floor(y);
+    if (!this.map.isBuildable(x, y, def.size)) return null;
+    // 原版要求紧邻己方已有建筑（基地车展开的新基地除外）
+    if (!this.map.isNearBuilding(x, y, def.size, team)) return null;
+    const e = this.spawnEntity(type, team, x, y);
+    e.faction = def.faction || this.getFaction(team);
+    e.rising = true;
+    e.built = false;
+    e.buildProgress = 0;
+    e.buildTime = RISE_SECONDS;
+    e.hp = Math.max(1, Math.round(e.maxHp * 0.1));
+    for (let i = 0; i < def.size; i++) for (let j = 0; j < def.size; j++) {
+      const tx = x + j, ty = y + i;
+      if (tx < MAP_WIDTH && ty < MAP_HEIGHT && this.map.terrain[ty][tx] !== CONCRETE) this.map.terrain[ty][tx] = CONCRETE;
+    }
+    return e;
+  }
+
+  /**
+   * 经典遭遇战胜负：一方所有建筑（含未展开的基地车）被摧毁即败。
+   * 返回 true 表示本局已分出胜负。
+   */
+  checkClassicVictory() {
+    if (this.mode !== MODE_CLASSIC || this.gameOver) return false;
+    let playerAlive = false, enemyAlive = false;
+    for (let i = 0; i < this.entities.length; i++) {
+      const e = this.entities[i];
+      if (e.dead) continue;
+      if (!(e.isBuilding || e.isMCV)) continue;
+      if (e.team === TEAM_PLAYER) playerAlive = true; else enemyAlive = true;
+      if (playerAlive && enemyAlive) return false;
+    }
+    if (!playerAlive && !enemyAlive) { this.gameOver = true; this.winner = -1; return true; }
+    if (!enemyAlive) { this.gameOver = true; this.winner = TEAM_PLAYER; return true; }
+    if (!playerAlive) { this.gameOver = true; this.winner = TEAM_ENEMY; return true; }
+    return false;
+  }
+
+  removeEntity(entity, deathTimer, noStats) {
     if (entity.isBuilding) this.map.clearOccupancy(entity);
     entity.dead = true;
     // 占领/渗透的单位要立刻从画面消失，普通阵亡保留 45 帧尸体
@@ -187,6 +299,24 @@ export class GameState {
     this.spatialDirty = true;
     this._listDirty = true;
     if (entity.type === 'refinery' || entity.type === 'base') this._refineryDirty = true;
+    // 载具被毁：车内乘员一起消失（原版运输载具被击毁乘员同亡）
+    if (entity.cargo && entity.cargo.length) {
+      var riders = entity.cargo.slice();
+      entity.cargo.length = 0;
+      for (var ci = 0; ci < riders.length; ci++) {
+        var r = riders[ci];
+        if (!r || r.dead) continue;
+        r.hidden = false; r.inTransport = null; r.x = entity.x; r.y = entity.y;
+        this.removeEntity(r, 1);
+      }
+    }
+    // 寄生机器人随宿主一起消失
+    if (entity.parasitedBy && !entity.parasitedBy.dead) {
+      entity.parasitedBy.attachedTo = null;
+      this.removeEntity(entity.parasitedBy, 1, true);
+      entity.parasitedBy = null;
+    }
+    if (noStats) { reconcileMission(this); return; }
     if (entity.team === TEAM_PLAYER) {
       if (entity.isBuilding) this.stats.buildingsLost++; else this.stats.unitsLost++;
     } else {
@@ -206,7 +336,7 @@ export class GameState {
     let best = null;
     for (let i = 0; i < nearby.length; i++) {
       const e = nearby[i];
-      if (e.dead) continue;
+      if (e.dead || e.hidden) continue;
       let hit = false;
       if (e.isBuilding) {
         hit = wx >= e.x * TILE_SIZE && wx < (e.x + e.size) * TILE_SIZE &&
@@ -226,7 +356,7 @@ export class GameState {
     const loX = Math.min(x1, x2), hiX = Math.max(x1, x2);
     const loY = Math.min(y1, y2), hiY = Math.max(y1, y2);
     const hit = function (e) {
-      if (e.dead || e.team !== TEAM_PLAYER || e.isBuilding) return;
+      if (e.dead || e.hidden || e.team !== TEAM_PLAYER || e.isBuilding) return;
       const ecx = e.getCenterX(), ecy = e.getCenterY();
       if (ecx >= loX && ecx <= hiX && ecy >= loY && ecy <= hiY) r.push(e);
     };
@@ -311,6 +441,8 @@ export class GameState {
     }
     target.hp -= dmg;
     target.flashTimer = 5;
+    // 原版：维修中的建筑一旦挨打，维修自动中断（重新点扳手才会继续）
+    if (target.repairing) target.repairing = false;
     if (attacker && !attacker.dead) {
       target.lastDamagedBy = attacker;
       target.lastDamagedTimer = 180;
@@ -320,10 +452,18 @@ export class GameState {
       target.hp = 0;
       this.addExplosion(target.getCenterX(), target.getCenterY(), target.isBuilding ? 36 : 30, 'big');
       if (this._playExplosionSound) this._playExplosionSound();
+      // 核反应堆被毁：留下辐射（原版 Nuclear Reactor 特性）
+      if (target.type === 'nuclearReactor' && this.superWeaponManager && this.superWeaponManager.spawnRadiation) {
+        this.superWeaponManager.spawnRadiation(Math.floor(target.x) + 1, Math.floor(target.y) + 1, 4, 900, 15);
+      }
       if (target.type === 'base') {
-        if (this.mission && target.id === this.mission.finalBaseId) this.mission.phase = 'complete';
-        this.gameOver = true;
-        this.winner = target.team === TEAM_PLAYER ? TEAM_ENEMY : TEAM_PLAYER;
+        // 「断链」任务：主基地被毁即分胜负。经典遭遇战改由 checkClassicVictory
+        // 按「全部建筑」判定，拆掉建造厂本身不结束对局（原版行为）。
+        if (this.mode !== MODE_CLASSIC) {
+          if (this.mission && target.id === this.mission.finalBaseId) this.mission.phase = 'complete';
+          this.gameOver = true;
+          this.winner = target.team === TEAM_PLAYER ? TEAM_ENEMY : TEAM_PLAYER;
+        }
       }
       this.awardKill(attacker || target.lastDamagedBy, target);
       // 先结算任务再移除实体：removeEntity 会触发 reconcileMission，
@@ -374,90 +514,92 @@ export class GameState {
     });
   }
 
-initPlayer() {
-    // 玩家使用盟军阵营 - 给予更多初始优势
-    this.playerFaction = FACTION_ALLIED;
-    const base = this.spawnEntity('base', TEAM_PLAYER, 3, 3);
-    base.faction = 'allied';
-    const pp = this.spawnEntity('powerPlant', TEAM_PLAYER, 3, 6); pp.built = true; pp.buildProgress = 100;
-    pp.faction = 'allied';
-    
-    // 额外赠送电厂和矿场
-    const pp2 = this.spawnEntity('powerPlant', TEAM_PLAYER, 3, 9); pp2.built = true; pp2.buildProgress = 100;
-    pp2.faction = 'allied';
-    const ref = this.spawnEntity('refinery', TEAM_PLAYER, 6, 3); ref.built = true; ref.buildProgress = 100;
-    ref.faction = 'allied';
-
-    // 更多初始步兵
-    const inf1 = this.spawnEntity('infantry', TEAM_PLAYER, 7, 3); inf1.faction = 'allied';
-    const inf2 = this.spawnEntity('infantry', TEAM_PLAYER, 7, 4); inf2.faction = 'allied';
-    const inf3 = this.spawnEntity('infantry', TEAM_PLAYER, 7, 5); inf3.faction = 'allied';
-    const inf4 = this.spawnEntity('infantry', TEAM_PLAYER, 8, 3); inf4.faction = 'allied';
-    const inf5 = this.spawnEntity('infantry', TEAM_PLAYER, 8, 4); inf5.faction = 'allied';
-    const inf6 = this.spawnEntity('infantry', TEAM_PLAYER, 9, 3); inf6.faction = 'allied';
-
-    // 更多坦克
-    const tank1 = this.spawnEntity('grizzly', TEAM_PLAYER, 8, 5); tank1.faction = 'allied';
-    const tank2 = this.spawnEntity('grizzly', TEAM_PLAYER, 9, 5); tank2.faction = 'allied';
-    const tank3 = this.spawnEntity('grizzly', TEAM_PLAYER, 9, 6); tank3.faction = 'allied';
-
-    // 更多采矿车
-    const harv = this.spawnEntity('harvester', TEAM_PLAYER, 7, 6);
-    harv.faction = 'allied';
-    const ore = this.map.findNearestOre(7, 6);
-    if (ore.x >= 0) { harv.harvestTarget = ore; harv.path = this.map.findPath(7, 6, ore.x, ore.y); harv.pathIndex = 0; }
-
-    const harv2 = this.spawnEntity('harvester', TEAM_PLAYER, 8, 6);
-    harv2.faction = 'allied';
-    const ore2 = this.map.findNearestOre(8, 6);
-    if (ore2.x >= 0) { harv2.harvestTarget = ore2; harv2.path = this.map.findPath(8, 6, ore2.x, ore2.y); harv2.pathIndex = 0; }
-    
-    const harv3 = this.spawnEntity('harvester', TEAM_PLAYER, 9, 7);
-    harv3.faction = 'allied';
-    const ore3 = this.map.findNearestOre(9, 7);
-    if (ore3.x >= 0) { harv3.harvestTarget = ore3; harv3.path = this.map.findPath(9, 7, ore3.x, ore3.y); harv3.pathIndex = 0; }
+  /** 生成一辆采矿车并派往最近的矿 */
+  _spawnHarvester(type, team, x, y) {
+    const h = this.spawnEntity(type, team, x, y);
+    const ore = this.map.findNearestOre(x, y);
+    if (ore.x >= 0) { h.harvestTarget = ore; h.path = this.map.findPath(x, y, ore.x, ore.y); h.pathIndex = 0; }
+    return h;
   }
 
-  initEnemy(difficulty) {
+  /**
+   * 玩家开局。阵营与国家由开局界面选择（原版：盟军 5 国 / 苏联 4 国）。
+   * 开局配置沿用「轻型支援部队」：建造厂 + 电厂 + 矿厂 + 少量步兵/坦克/采矿车，
+   * 对应原版遭遇战的 Starting Units 选项，而不是 MCV-only。
+   */
+  initPlayer(faction, country) {
+    this.playerFaction = faction || FACTION_ALLIED;
+    this.playerCountry = country || (this.playerFaction === FACTION_ALLIED ? 'usa' : 'russia');
+    const kit = FACTION_KIT[this.playerFaction];
+    const F = this.playerFaction;
+
+    const base = this.spawnEntity('base', TEAM_PLAYER, 3, 3);
+    base.faction = F;
+    const pp = this.spawnEntity(kit.power, TEAM_PLAYER, 3, 6); pp.built = true; pp.buildProgress = 100;
+    pp.faction = F;
+    const ref = this.spawnEntity('refinery', TEAM_PLAYER, 6, 3); ref.built = true; ref.buildProgress = 100;
+    ref.faction = F;
+
+    const infSpots = [[7, 3], [7, 4], [7, 5], [8, 3], [8, 4], [9, 3]];
+    for (let i = 0; i < infSpots.length; i++) {
+      const u = this.spawnEntity(kit.basicInfantry, TEAM_PLAYER, infSpots[i][0], infSpots[i][1]);
+      u.faction = F;
+    }
+    const tankSpots = [[8, 5], [9, 5], [9, 6]];
+    for (let i = 0; i < tankSpots.length; i++) {
+      const t = this.spawnEntity(kit.basicTank, TEAM_PLAYER, tankSpots[i][0], tankSpots[i][1]);
+      t.faction = F;
+    }
+    this._spawnHarvester(kit.harvester, TEAM_PLAYER, 7, 6);
+    this._spawnHarvester(kit.harvester, TEAM_PLAYER, 8, 6);
+    this._spawnHarvester(kit.harvester, TEAM_PLAYER, 9, 7);
+  }
+
+  /**
+   * 敌方开局：自动选择与玩家对立的阵营。
+   * 「断链」模式下额外放置两座前哨；经典模式下只放主基地，由 AI 自行扩张。
+   */
+  initEnemy(difficulty, faction) {
     const bx = MAP_WIDTH - 7, by = MAP_HEIGHT - 7;
 
-    // 敌人使用苏联阵营
-    this.enemyFaction = FACTION_SOVIET;
+    const F = faction || (this.playerFaction === FACTION_ALLIED ? FACTION_SOVIET : FACTION_ALLIED);
+    this.enemyFaction = F;
+    this.enemyCountry = F === FACTION_SOVIET ? 'russia' : 'usa';
+    const kit = FACTION_KIT[F];
+
     const eb = this.spawnEntity('base', TEAM_ENEMY, bx, by); eb.built = true;
-    eb.faction = 'soviet';
-    
-    const pp = this.spawnEntity('powerPlant', TEAM_ENEMY, bx - 4, by); pp.built = true; pp.buildProgress = 100;
-    pp.faction = 'soviet';
-    
+    eb.faction = F;
+
+    const pp = this.spawnEntity(kit.power, TEAM_ENEMY, bx - 4, by); pp.built = true; pp.buildProgress = 100;
+    pp.faction = F;
     const bar = this.spawnEntity('barracks', TEAM_ENEMY, bx - 4, by + 3); bar.built = true; bar.buildProgress = 100;
-    bar.faction = 'soviet';
-    
+    bar.faction = F;
     const ref = this.spawnEntity('refinery', TEAM_ENEMY, bx, by - 4); ref.built = true; ref.buildProgress = 100;
-    ref.faction = 'soviet';
-    
+    ref.faction = F;
     const wf = this.spawnEntity('warFactory', TEAM_ENEMY, bx + 3, by - 4); wf.built = true; wf.buildProgress = 100;
-    wf.faction = 'soviet';
-    
-    // 苏联初始单位 - 使用动员兵
+    wf.faction = F;
+
     for (let i = 0; i < 3; i++) {
-      const con = this.spawnEntity('conscript', TEAM_ENEMY, bx - 2 + i, by - 2);
-      con.faction = 'soviet';
+      const con = this.spawnEntity(kit.basicInfantry, TEAM_ENEMY, bx - 2 + i, by - 2);
+      con.faction = F;
     }
-    
-    // 使用犀牛坦克
-    const tank = this.spawnEntity('rhino', TEAM_ENEMY, bx - 2, by + 6);
-    tank.faction = 'soviet';
-    
-    // 苏联武装采矿车
-    const eh = this.spawnEntity('warMiner', TEAM_ENEMY, bx + 5, by + 3);
-    eh.faction = 'soviet';
-    const eore = this.map.findNearestOre(bx + 5, by + 3);
-    if (eore.x >= 0) { eh.harvestTarget = eore; eh.path = this.map.findPath(bx + 5, by + 3, eore.x, eore.y); }
-    
+    const tank = this.spawnEntity(kit.basicTank, TEAM_ENEMY, bx - 2, by + 6);
+    tank.faction = F;
+    this._spawnHarvester(kit.harvester, TEAM_ENEMY, bx + 5, by + 3);
+
     let diffMult = 1;
     if (difficulty === 'normal') diffMult = 1.2;
     else if (difficulty === 'hard') diffMult = 2.0;
-    this.enemyCredits = Math.floor(2500 * diffMult);
+    // 造价对齐原版后整体约 ×2.5，敌方启动资金同比例上调，保持原有难度体感
+    this.enemyCredits = Math.floor(2500 * diffMult * 2.5);
+
+    if (this.mode === MODE_CLASSIC) {
+      // 经典遭遇战：没有前哨与护盾，敌方以一座固定防御开场
+      const defense = this.spawnEntity(F === FACTION_SOVIET ? 'sentryGun' : 'pillbox', TEAM_ENEMY, bx - 1, by - 4);
+      defense.built = true; defense.buildProgress = 100; defense.faction = F;
+      this.mission = null;
+      return;
+    }
 
     // 两座前哨构成战役的中期目标。驻军会就地防守，前哨被毁后由主循环触发反扑。
     var objectives = [];
@@ -466,19 +608,19 @@ initPlayer() {
       const outpost = this.spawnEntity(spec.type, TEAM_ENEMY, spec.x, spec.y);
       outpost.built = true;
       outpost.buildProgress = 100;
-      outpost.faction = 'soviet';
+      outpost.faction = F;
       if (spec.type === 'radar') { outpost.maxHp = 650; outpost.hp = 650; }
       const defense = this.spawnEntity(spec.defense, TEAM_ENEMY, spec.x + 4, spec.y + 1);
       defense.built = true;
       defense.buildProgress = 100;
-      defense.faction = 'soviet';
+      defense.faction = F;
       for (let gi = 0; gi < 2; gi++) {
-        const guard = this.spawnEntity('conscript', TEAM_ENEMY, spec.x + 1 + gi, spec.y + 4);
-        guard.faction = 'soviet';
+        const guard = this.spawnEntity(kit.basicInfantry, TEAM_ENEMY, spec.x + 1 + gi, spec.y + 4);
+        guard.faction = F;
         guard.guardPos = { x: guard.x, y: guard.y };
       }
-      const tankGuard = this.spawnEntity('rhino', TEAM_ENEMY, spec.x + 3, spec.y + 4);
-      tankGuard.faction = 'soviet';
+      const tankGuard = this.spawnEntity(kit.basicTank, TEAM_ENEMY, spec.x + 3, spec.y + 4);
+      tankGuard.faction = F;
       tankGuard.guardPos = { x: tankGuard.x, y: tankGuard.y };
       objectives.push({ id: spec.id, label: spec.label, entityId: outpost.id });
     }

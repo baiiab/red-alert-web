@@ -1,5 +1,6 @@
 import { TEAM_PLAYER, TEAM_ENEMY, MAP_WIDTH, MAP_HEIGHT, TILE_SIZE, CONCRETE } from './constants.js';
 import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS } from './definitions.js';
+import { loadIntoTransport } from './UnitAI.js';
 
 export class InputHandler {
   constructor(canvas, minimapCanvas) {
@@ -40,6 +41,68 @@ export class InputHandler {
   rebind(gameState, camera) {
     this._gameState = gameState;
     this._camera = camera;
+  }
+
+  /** 部署态（沙袋）单位收到移动命令时先收起沙袋（原版行为） */
+  _undeployForMove(u) {
+    if (u.deployed && u.canDeploy) u.applyDeployState(false);
+  }
+
+  /** 统一下发移动命令：收起沙袋、清空攻击/守卫状态、寻路 */
+  _issueMove(u, tx, ty) {
+    this._undeployForMove(u);
+    u.attackTarget = null;
+    u.attackMoveTarget = null;
+    u.guardPos = null;
+    u.burstRemaining = 0;
+    u.returningToRefinery = false;
+    u.repairTarget = null;
+    u.path = this._gameState.map.findPath(Math.floor(u.x), Math.floor(u.y), tx, ty, 3000, u, true);
+    u.pathIndex = 0;
+  }
+
+  /**
+   * 右键点击己方目标（原版语义）：
+   *  - 步兵 → 己方运输载具：进入载具
+   *  - 车辆 → 己方维修站：驶入维修
+   *  - 采矿车 → 己方矿厂：立即回矿
+   *  - 工程师 → 己方受损建筑：驻守修理；其余单位 → 设为守卫点
+   */
+  _commandOnOwn(rc) {
+    var self = this;
+    var sel = this._callbacks.selectedUnits;
+    var loaded = 0, repair = 0, guard = 0, harvest = 0;
+    var keep = [];
+    sel.forEach(function(u) {
+      if (u.dead || u.hidden) return;
+      if (!rc.isBuilding && rc.transport > 0 && u.type2 === 'infantry' && u !== rc) {
+        if (loadIntoTransport(self._gameState, u, rc)) { loaded++; return; } // 已进入载具，不再保留选中
+      }
+      if (rc.isBuilding && rc.type === 'repairBay' && (u.type2 === 'vehicle' || u.type2 === 'harvester')) {
+        // 先清状态寻路，再挂维修目标（_issueMove 会清掉旧的 repairTarget）
+        self._issueMove(u, Math.floor(rc.x), Math.floor(rc.y));
+        u.repairTarget = rc;
+        repair++;
+        keep.push(u); return;
+      }
+      if (rc.isBuilding && rc.type === 'refinery' && u.type2 === 'harvester') {
+        if (u.type2 === 'harvester') u.returningToRefinery = true;
+        harvest++;
+        keep.push(u); return;
+      }
+      if (u.canRepair && rc.isBuilding && rc.hp < rc.maxHp) { u.attackTarget = rc; u.path = []; u.pathIndex = 0; }
+      else { self._undeployForMove(u); u.guardPos = { x: Math.floor(rc.x), y: Math.floor(rc.y) }; }
+      guard++;
+      keep.push(u);
+    });
+    if (loaded) {
+      // 被装载的步兵从选中列表移除
+      for (var i = sel.length - 1; i >= 0; i--) if (sel[i].hidden) sel.splice(i, 1);
+      this._callbacks.onNotify('进入 ' + rc.name + '（' + loaded + ' 名），D 键卸载', 'info');
+    }
+    else if (repair) this._callbacks.onNotify('前往维修站维修', 'info');
+    else if (harvest && !guard) this._callbacks.onNotify('返回矿厂卸矿', 'info');
+    else this._callbacks.onNotify(guard ? '\u5b88\u536b ' + rc.name : rc.name, 'info');
   }
 
   setup(gameState, camera, callbacks) {
@@ -85,15 +148,14 @@ export class InputHandler {
         }
         if (callbacks.placingBuilding && callbacks.placingType && mouse.inCanvas) {
           var pDef = BUILDING_DEFS[callbacks.placingType] || DEFENSE_DEFS[callbacks.placingType];
-          if (pDef && self._gameState.map.isBuildable(mouse.mapX, mouse.mapY, pDef.size) &&
-              self._gameState.map.isNearBuilding(mouse.mapX, mouse.mapY, pDef.size, TEAM_PLAYER)) {
-            self._gameState.playerCredits -= pDef.cost;
-            var nb = self._gameState.spawnEntity(callbacks.placingType, TEAM_PLAYER, mouse.mapX, mouse.mapY);
-            for (var ci = 0; ci < nb.size; ci++) for (var cj = 0; cj < nb.size; cj++) {
-              if (mouse.mapY + ci < MAP_HEIGHT && mouse.mapX + cj < MAP_WIDTH) self._gameState.map.terrain[mouse.mapY + ci][mouse.mapX + cj] = CONCRETE;
-            }
-            if (!ev.shiftKey) { callbacks.placingBuilding = false; callbacks.placingType = null; }
-            callbacks.onNotify(pDef.name + ' \u5f00\u59cb\u5efa\u9020', 'info');
+          // 原版流程：款项已在侧边栏逐帧付清，这里只消费「就绪」条目并落地（落地后 2 秒升起）
+          var nb = pDef ? self._gameState.placeBuilding(callbacks.placingType, TEAM_PLAYER, mouse.mapX, mouse.mapY) : null;
+          if (nb) {
+            self._gameState.buildQueues[TEAM_PLAYER].consume(pDef.category);
+            // 按住 Shift 连放：落地后自动把同类型再排进队列（原版 Q 键连放）
+            var keep = !!ev.shiftKey && !!callbacks.onPlaceBuilding(nb.type, true);
+            if (!keep) { callbacks.placingBuilding = false; callbacks.placingType = null; }
+            callbacks.onNotify(pDef.name + ' \u5df2\u653e\u7f6e\uff0c\u6b63\u5728\u5347\u8d77', 'info');
             callbacks.onPlayBuildSound();
           } else { callbacks.onNotify('\u65e0\u6cd5\u5728\u6b64\u5904\u5efa\u9020', 'warn'); callbacks.onPlayCancelSound(); }
           return;
@@ -109,6 +171,7 @@ export class InputHandler {
           } else {
             var amx = mouse.mapX, amy = mouse.mapY;
             callbacks.selectedUnits.forEach(function(u) {
+              self._undeployForMove(u);
               u.attackTarget = null;
               u.attackMoveTarget = { x: amx, y: amy };
               u.guardPos = null;
@@ -191,6 +254,7 @@ export class InputHandler {
       ev.preventDefault();
       self.pendingAttackMove = false;
       if (callbacks.superWeaponTargeting) { callbacks.superWeaponTargeting = null; if (callbacks.onNotify) callbacks.onNotify('\u5df2\u53d6\u6d88', 'info'); return; }
+      // 取消放置：已就绪的条目保留在侧边栏，随时可再点继续放（原版行为）
       if (callbacks.placingBuilding) { callbacks.placingBuilding = false; callbacks.placingType = null; callbacks.onPlayCancelSound(); return; }
       if (callbacks.activeAction) {
         callbacks.activeAction = null;
@@ -207,12 +271,8 @@ export class InputHandler {
           });
           self._gameState.addFloatingText(rc.getCenterX(), rc.getCenterY() - 15, '\u76ee\u6807!', '#e74c3c');
           callbacks.onNotify('\u653b\u51fb ' + rc.name, 'info');
-        } else if (rc && rc.team === TEAM_PLAYER && rc.isBuilding && !rc.dead) {
-          callbacks.selectedUnits.forEach(function(u) {
-            if (u.canRepair) { u.attackTarget = rc; u.path = []; u.pathIndex = 0; }
-            else u.guardPos = { x: Math.floor(rc.x), y: Math.floor(rc.y) };
-          });
-          callbacks.onNotify('\u62a4\u536b ' + rc.name, 'info');
+        } else if (rc && rc.team === TEAM_PLAYER && !rc.dead) {
+          self._commandOnOwn(rc);
         } else {
           var cx = mouse.mapX, cy = mouse.mapY;
           var spread = Math.ceil(Math.sqrt(callbacks.selectedUnits.length));
@@ -221,12 +281,7 @@ export class InputHandler {
             var oy = Math.floor(idx / spread) - Math.floor(spread / 2);
             var tx2 = Math.max(0, Math.min(MAP_WIDTH - 1, cx + ox));
             var ty2 = Math.max(0, Math.min(MAP_HEIGHT - 1, cy + oy));
-            u.attackTarget = null;
-            u.attackMoveTarget = null;
-            u.guardPos = null;
-            u.burstRemaining = 0;
-            u.path = self._gameState.map.findPath(Math.floor(u.x), Math.floor(u.y), tx2, ty2, 3000, u, true);
-            u.pathIndex = 0;
+            self._issueMove(u, tx2, ty2);
           });
           self._gameState.addFloatingText(mouse.worldX, mouse.worldY, '\u2192', '#2ecc71');
         }
@@ -278,6 +333,8 @@ export class InputHandler {
         callbacks.onNotify('\u653b\u51fb\u6a21\u5f0f\uff1a\u79fb\u52a8\u5e76\u653b\u51fb\u6cbf\u9014\u654c\u4eba', 'info');
         self.pendingAttackMove = true;
       }
+      // D 键：部署/收起（美国大兵沙袋、基地车展开、运输载具卸载）—— 原版默认 Deploy 键
+      if (ev.code === 'KeyD' && !ev.ctrlKey && !ev.metaKey) { ev.preventDefault(); callbacks.onDeploy(); }
       if (ev.code === 'KeyG' && callbacks.selectedUnits.length > 0) {
         ev.preventDefault();
         callbacks.selectedUnits.forEach(function(u) {
@@ -355,11 +412,9 @@ export class InputHandler {
           var spread = Math.ceil(Math.sqrt(callbacks.selectedUnits.length));
           var ox = idx % spread - Math.floor(spread / 2);
           var oy = Math.floor(idx / spread) - Math.floor(spread / 2);
-          u.attackTarget = null;
-          u.path = self._gameState.map.findPath(Math.floor(u.x), Math.floor(u.y),
+          self._issueMove(u,
             Math.max(0, Math.min(MAP_WIDTH - 1, Math.floor(tmx) + ox)),
-            Math.max(0, Math.min(MAP_HEIGHT - 1, Math.floor(tmy) + oy)), 3000, u, true);
-          u.pathIndex = 0;
+            Math.max(0, Math.min(MAP_HEIGHT - 1, Math.floor(tmy) + oy)));
         });
       } else {
         self._camera.x = Math.floor(mx / sxR * TILE_SIZE * self._camera.zoom - (canvas.width - 300) / 2);

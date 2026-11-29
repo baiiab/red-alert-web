@@ -60,6 +60,10 @@ export function performAttack(gameState, attacker, target) {
   if (attacker.type === 'attackDog' && target.type2 === 'infantry') {
     dmg = Math.max(dmg, target.hp + 10);
   }
+  // 狙击手：对步兵一枪致命（对车辆/建筑已在 canAttack 里排除）
+  if (attacker.sniper && target.type2 === 'infantry') {
+    dmg = Math.max(dmg, target.hp + 10);
+  }
   // 谭雅的 C4：对建筑是毁灭性的，原版可单兵拆家
   if (attacker.c4 && target.isBuilding) {
     dmg = Math.floor(dmg * 8);
@@ -92,10 +96,11 @@ export function performAttack(gameState, attacker, target) {
   
   // 确定投射物类型
   var projType = 'bullet';
-  if (attacker.damageType === 'cannon' || attacker.type === 'turret') projType = 'shell';
+  if (attacker.damageType === 'cannon' || attacker.damageType === 'ap' || attacker.type === 'turret' || attacker.type === 'grandCannon') projType = 'shell';
   else if (attacker.damageType === 'rocket' || attacker.damageType === 'missile') projType = 'rocket';
   else if (attacker.damageType === 'laser') projType = 'laser';
   else if (attacker.damageType === 'electric' || attacker.type === 'tesla') projType = 'tesla';
+  else if (attacker.damageType === 'radiation') projType = 'radiation';
   else if (attacker.type === 'arty') projType = 'shell';
   
   var from = { x: attacker.getCenterX(), y: attacker.getCenterY() };
@@ -139,6 +144,7 @@ export function updateProjectiles(gameState) {
     if (p.target && !p.target.dead) {
       if (p.type === 'shell' || p.type === 'tesla') gameState.addExplosion(p.targetX, p.targetY, 20, p.type === 'tesla' ? 'electric' : 'fire');
       else if (p.type === 'rocket') gameState.addExplosion(p.targetX, p.targetY, 16, 'fire');
+      else if (p.type === 'radiation') gameState.addExplosion(p.targetX, p.targetY, 18, 'radiation');
       // 直击先结算：原顺序是溅射在前，若溅射先把目标打死，直击伤害会被
       // damageEntity 的 dead 检查静默吞掉，击杀归属也随之丢失。
       // 溅射显式排除主目标，避免同一发炮弹对目标重复计伤害。

@@ -4,8 +4,13 @@ export const MAP_HEIGHT = 72;
 // 每秒帧数。冷却/建造/生产计时一律按帧存放（timer++），
 // 所以凡是「秒」的定义都必须 × FPS 换算，否则会差 60 倍。
 export const FPS = 60;
-export const GRASS = 0, WATER = 1, ORE = 2, ROCK = 3, CONCRETE = 4, SAND = 5, TREE = 6;
+// 地形枚举：GEM 为蓝色宝石（价值约为矿石的 GEM_VALUE_MULT 倍，见 GameTuning）
+export const GRASS = 0, WATER = 1, ORE = 2, ROCK = 3, CONCRETE = 4, SAND = 5, TREE = 6, GEM = 7;
 export const TEAM_PLAYER = 0, TEAM_ENEMY = 1;
+
+// 对局模式
+export const MODE_CLASSIC = 'classic';   // 经典遭遇战：摧毁敌方全部建筑即胜
+export const MODE_MISSION = 'mission';   // 行动「断链」：三阶段任务
 
 // 遭遇战前哨：两处方向不同，玩家可自由选择进攻顺序。
 export const MISSION_OUTPOSTS = [
@@ -33,3 +38,6 @@ export const TYPE_HELICOPTER = 'helicopter';
 export const TYPE_AIRSHIP = 'airship';
 export const TYPE_NAVAL = 'naval';
 export const TYPE_HARVESTER = 'harvester';
+
+// 原版遭遇战默认初始资金
+export const START_CREDITS = 10000;

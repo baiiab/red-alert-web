@@ -1,5 +1,6 @@
 import { TILE_SIZE, TYPE_AIRCRAFT, TYPE_HELICOPTER, TYPE_AIRSHIP } from './constants.js';
-import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, DAMAGE_TYPES, ARMOR_BY_TYPE, DAMAGE_BY_TYPE, DEFAULT_ARMOR_BY_CATEGORY, DEFAULT_DAMAGE_BY_CATEGORY } from './definitions.js';
+import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, DAMAGE_TYPES, ARMOR_BY_TYPE, DAMAGE_BY_TYPE, DEFAULT_ARMOR_BY_CATEGORY, DEFAULT_DAMAGE_BY_CATEGORY, buildTimeOf } from './definitions.js';
+import { DEPLOY_RANGE_BONUS, DEPLOY_DAMAGE_MULT } from './GameTuning.js';
 
 let entityCounter = 0;
 
@@ -41,7 +42,8 @@ export class Entity {
     this.animTimer = 0;
     this.built = this.isBuilding ? (def && def.buildTime === 0) : true;
     this.buildProgress = this.built ? 100 : 0;
-    this.buildTime = (def && def.buildTime) || 0;
+    // 建造时间统一由造价推导（≈1 秒 / $100），少数条目在定义里显式覆盖
+    this.buildTime = buildTimeOf(def);
     this.producing = null;
     this.produceProgress = 0;
     this.productionQueue = [];
@@ -112,10 +114,51 @@ export class Entity {
     this.hero = (def && def.hero) || false;
     this.c4 = (def && def.c4) || false;
     this.canBomb = (def && def.canBomb) || false;
-    
+    // 第十轮新增能力标记（定义见 definitions.js）
+    this.crusher = !!(def && def.crusher);            // 可碾压步兵（坦克/采矿车/基地车）
+    this.sniper = !!(def && def.sniper);              // 狙击手：只能攻击步兵，一枪致命
+    this.suicide = !!(def && def.suicide);            // 自杀式单位：攻击即引爆自身
+    this.terrorDrone = !!(def && def.terrorDrone);    // 恐怖机器人：寄生敌方车辆
+    this.isMCV = !!(def && def.isMCV);                // 基地车：D 键展开
+    this.country = (def && def.country) || null;
+
+    // 建筑状态（维修开关 / 出售中 / 升起中）
+    this.repairing = false;
+    this.selling = false;
+    this.sellTimer = 0;
+    this.sellRefund = 0;
+    this.rising = false;
+    // 车辆驶入维修站：指向维修站实体
+    this.repairTarget = null;
+    // 恐怖机器人寄生关系
+    this.parasitedBy = null;   // 被哪只机器人寄生（宿主字段）
+    this.attachedTo = null;    // 机器人附着在哪辆车上（机器人字段）
+
     // 渲染相关
     this.renderTurretAngle = 0;
     this.renderAngle = 0;
+  }
+
+  /** 当前是否可移动（部署中的大兵不可移动） */
+  get moveSpeed() { return this.deployed ? 0 : this.speed; }
+
+  /** 美国大兵架设沙袋：射程 +2、伤害翻倍、射速 +25%，不可移动（原版部署态） */
+  applyDeployState(deployed) {
+    const def = UNIT_DEFS[this.type];
+    if (!def) return;
+    this.deployed = deployed;
+    if (deployed) {
+      this.range = def.range + DEPLOY_RANGE_BONUS;
+      this.damage = Math.round(def.damage * DEPLOY_DAMAGE_MULT);
+      this.fireRate = Math.max(6, Math.round(def.fireRate * 0.75));
+      this.path = []; this.pathIndex = 0; this.attackMoveTarget = null;
+      this.guardPos = { x: Math.floor(this.x), y: Math.floor(this.y) };
+    } else {
+      this.range = def.range;
+      this.damage = def.damage;
+      this.fireRate = def.fireRate;
+      this.guardPos = null;
+    }
   }
 
   getCenterX() {
@@ -132,26 +175,26 @@ export class Entity {
   calculateDamage(target) {
     const damageType = DAMAGE_TYPES[this.damageType] || DAMAGE_TYPES.cannon;
 
-    // 伤害类型 × 目标装甲类型 倍率表
+    // 装甲类型 × 伤害类型 倍率表
     let multiplier;
     if (target.type2 === 'naval' && damageType.naval !== undefined) {
       multiplier = damageType.naval;
     } else {
       multiplier = damageType[target.armorType] !== undefined ? damageType[target.armorType] : 1.0;
     }
-    
+
     // 反装甲加成
     if (this.antiArmor && (target.type2 === 'vehicle' || target.type2 === 'harvester')) {
       multiplier *= 1.5;
     }
-    
+
     // 精英单位加成
     if (this.veterancy >= 1) multiplier *= 1.25;
     if (this.veterancy >= 2) multiplier *= 1.5;
-    
+
     // 随机波动
     const scatter = 0.85 + Math.random() * 0.3;
-    
+
     return Math.floor(this.damage * multiplier * scatter);
   }
 
@@ -162,13 +205,19 @@ export class Entity {
     if (this.damage <= 0) return false;
     if (target.dead) return false;
     if (target.team === this.team) return false;
-    
+
     // 对空检查
     if (target.isAirUnit && !this.antiAir) return false;
-    
+
     // 空军弹药检查
     if (this.isAirUnit && this.ammo !== null && this.ammo <= 0) return false;
-    
+
+    // 狙击手只能攻击步兵（原版：对车辆/建筑无效）
+    if (this.sniper && target.type2 !== 'infantry') return false;
+
+    // 恐怖机器人只寄生车辆/采矿车，对建筑无效
+    if (this.terrorDrone && (target.isBuilding || target.isAirUnit)) return false;
+
     return true;
   }
 

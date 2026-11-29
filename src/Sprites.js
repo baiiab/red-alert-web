@@ -47,6 +47,101 @@ export function drawBuilding(ctx, e, ex, ey2, eS, tc, td, gameState, frameCount)
         ctx.beginPath(); ctx.arc(ex + eS * 0.635, ey2 + 4, sr, 0, Math.PI * 2); ctx.fill();
       }
       break;
+    case 'sovietPower':
+      // 核子发电厂（苏）：暗红厂房 + 两根冷却塔
+      ctx.fillStyle = '#8e2b22';
+      ctx.fillRect(ex + eS * 0.15, ey2 + eS * 0.3, eS * 0.7, eS * 0.6);
+      ctx.fillStyle = '#555';
+      ctx.fillRect(ex + eS * 0.25, ey2 + 5, 9, eS * 0.35);
+      ctx.fillRect(ex + eS * 0.62, ey2 + 5, 9, eS * 0.35);
+      ctx.fillStyle = '#f1c40f';
+      ctx.beginPath(); ctx.arc(ex + eS * 0.5, ey2 + eS * 0.62, 6, 0, Math.PI * 2); ctx.fill();
+      if (e.built && frameCount % 20 < 10) {
+        ctx.fillStyle = 'rgba(255,255,255,0.25)';
+        ctx.beginPath(); ctx.arc(ex + eS * 0.295, ey2 + 3, 6, 0, Math.PI * 2); ctx.fill();
+      }
+      break;
+    case 'airforceHQ':
+      // 空指部（盟）：停机坪 H 标 + 旋转雷达碟
+      ctx.fillStyle = '#4a5a6a';
+      ctx.fillRect(ex + 3, ey2 + 3, eS - 6, eS - 6);
+      ctx.fillStyle = '#7f8c8d';
+      ctx.beginPath(); ctx.arc(ex + eS * 0.4, ey2 + eS * 0.6, eS * 0.26, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#f1c40f'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(ex + eS * 0.4, ey2 + eS * 0.6, eS * 0.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#f1c40f'; ctx.font = 'bold ' + Math.round(eS * 0.2) + 'px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('H', ex + eS * 0.4, ey2 + eS * 0.67);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#2c3e50';
+      ctx.fillRect(ex + eS * 0.75 - 2, ey2 + eS * 0.3, 4, eS * 0.4);
+      if (e.built) {
+        ctx.save();
+        ctx.translate(ex + eS * 0.75, ey2 + eS * 0.3);
+        ctx.rotate(Math.sin(frameCount * 0.05) * 0.6);
+        ctx.fillStyle = '#ecf0f1';
+        ctx.beginPath(); ctx.arc(0, 0, eS * 0.13, Math.PI * 0.2, Math.PI * 1.2); ctx.fill();
+        ctx.restore();
+      }
+      break;
+    case 'airfield':
+      // 空军基地（苏）：跑道 + 红星
+      ctx.fillStyle = '#5a3a2a';
+      ctx.fillRect(ex + 3, ey2 + 3, eS - 6, eS - 6);
+      ctx.fillStyle = '#2b2b2b';
+      ctx.fillRect(ex + 6, ey2 + eS * 0.35, eS - 12, eS * 0.3);
+      ctx.fillStyle = '#f1c40f';
+      for (var rw = 0; rw < 4; rw++) ctx.fillRect(ex + 10 + rw * (eS - 20) / 3, ey2 + eS * 0.49, 6, 2);
+      ctx.fillStyle = '#c0392b';
+      ctx.save();
+      ctx.translate(ex + eS * 0.5, ey2 + eS * 0.2);
+      ctx.beginPath();
+      for (var st = 0; st < 10; st++) {
+        var ang = -Math.PI / 2 + st * Math.PI / 5, rr = (st % 2 === 0) ? 8 : 3.5;
+        ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      }
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+      break;
+    case 'nuclearReactor':
+      // 核反应堆（苏）：巨型冷却塔 + 辐射标志
+      ctx.fillStyle = '#6b6b6b';
+      ctx.fillRect(ex + 3, ey2 + 3, eS - 6, eS - 6);
+      ctx.fillStyle = '#95a5a6';
+      ctx.beginPath();
+      ctx.moveTo(ex + eS * 0.2, ey2 + eS * 0.85);
+      ctx.lineTo(ex + eS * 0.32, ey2 + eS * 0.15);
+      ctx.lineTo(ex + eS * 0.68, ey2 + eS * 0.15);
+      ctx.lineTo(ex + eS * 0.8, ey2 + eS * 0.85);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#2c3e50';
+      ctx.beginPath(); ctx.ellipse(ex + eS * 0.5, ey2 + eS * 0.15, eS * 0.18, eS * 0.05, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f1c40f';
+      for (var rs = 0; rs < 3; rs++) {
+        ctx.beginPath();
+        ctx.arc(ex + eS * 0.5, ey2 + eS * 0.55, eS * 0.17, 0.4 + rs * 2.1, 1.4 + rs * 2.1);
+        ctx.lineTo(ex + eS * 0.5, ey2 + eS * 0.55); ctx.fill();
+      }
+      if (e.built) {
+        ctx.fillStyle = 'rgba(80,220,120,' + (0.12 + Math.sin(frameCount * 0.06) * 0.08) + ')';
+        ctx.beginPath(); ctx.arc(ex + eS * 0.5, ey2 + eS * 0.5, eS * 0.55, 0, Math.PI * 2); ctx.fill();
+      }
+      break;
+    case 'spySatellite':
+      // 间谍卫星（盟）：地面站 + 环绕卫星
+      ctx.fillStyle = '#1b2631';
+      ctx.fillRect(ex + 3, ey2 + 3, eS - 6, eS - 6);
+      ctx.fillStyle = '#34495e';
+      ctx.fillRect(ex + eS * 0.15, ey2 + eS * 0.15, eS * 0.7, eS * 0.7);
+      ctx.fillStyle = '#5dade2';
+      ctx.beginPath(); ctx.arc(ex + eS * 0.5, ey2 + eS * 0.55, eS * 0.2, Math.PI, 0); ctx.fill();
+      if (e.built) {
+        var orb = frameCount * 0.04;
+        ctx.strokeStyle = 'rgba(93,173,226,0.5)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.ellipse(ex + eS * 0.5, ey2 + eS * 0.5, eS * 0.42, eS * 0.18, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#f1c40f';
+        ctx.fillRect(ex + eS * 0.5 + Math.cos(orb) * eS * 0.42 - 2, ey2 + eS * 0.5 + Math.sin(orb) * eS * 0.18 - 2, 4, 4);
+      }
+      break;
     case 'refinery':
       ctx.fillStyle = '#e67e22';
       ctx.fillRect(ex + 4, ey2 + 4, eS - 8, eS - 8);
@@ -303,6 +398,38 @@ export function drawBuilding(ctx, e, ex, ey2, eS, tc, td, gameState, frameCount)
         ctx.stroke();
       }
       break;
+    case 'sentryGun':
+      // 哨戒炮（苏）：机枪塔
+      ctx.fillStyle = '#5d4037';
+      ctx.fillRect(ex + 3, ey2 + 3, eS - 6, eS - 6);
+      ctx.fillStyle = td;
+      ctx.beginPath(); ctx.arc(ex + eS / 2, ey2 + eS / 2, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.save();
+      ctx.translate(ex + eS / 2, ey2 + eS / 2);
+      ctx.rotate(e.renderTurretAngle || 0);
+      ctx.fillStyle = '#222';
+      ctx.fillRect(0, -2, 16, 4);
+      ctx.fillRect(0, -4, 6, 8);
+      ctx.restore();
+      ctx.fillStyle = tc;
+      ctx.beginPath(); ctx.arc(ex + eS / 2, ey2 + eS / 2, 5, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'grandCannon':
+      // 巨炮（法）：粗大的固定重炮
+      ctx.fillStyle = '#2c3e50';
+      ctx.fillRect(ex + 2, ey2 + 2, eS - 4, eS - 4);
+      ctx.fillStyle = '#5d6d7e';
+      ctx.beginPath(); ctx.arc(ex + eS / 2, ey2 + eS / 2, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.save();
+      ctx.translate(ex + eS / 2, ey2 + eS / 2);
+      ctx.rotate(e.renderTurretAngle || 0);
+      ctx.fillStyle = '#1b2631';
+      ctx.fillRect(0, -4, 20, 8);
+      ctx.fillRect(18, -5, 4, 10);
+      ctx.restore();
+      ctx.fillStyle = '#34495e';
+      ctx.beginPath(); ctx.arc(ex + eS / 2, ey2 + eS / 2, 7, 0, Math.PI * 2); ctx.fill();
+      break;
     case 'patriot':
       // 爱国者导弹 - 盟军防空
       ctx.fillStyle = '#34495e';
@@ -395,6 +522,22 @@ export function drawUnit(ctx, e, ex, ey2, tc, td, frameCount) {
     if (e.type === 'rocket') {
       ctx.fillStyle = '#888'; ctx.fillRect(ux + 4, uy - 5, 9, 3);
       ctx.fillStyle = '#c0392b'; ctx.fillRect(ux + 11, uy - 7, 3, 7);
+    } else if (e.type === 'sniper') {
+      // 狙击手：长枪 + 贝雷帽
+      ctx.fillStyle = '#333'; ctx.fillRect(ux + 3, uy - 3, 16, 2);
+      ctx.fillStyle = '#1a5276';
+      ctx.beginPath(); ctx.arc(ux, uy - 13, 4.5, Math.PI, 0); ctx.fill();
+      ctx.fillRect(ux - 6, uy - 13, 12, 1.5);
+    } else if (e.type === 'desolator') {
+      // 辐射工兵：绿色防护服 + 辐射罐
+      ctx.fillStyle = '#1e8449'; ctx.fillRect(ux - 4, uy - 7, 8, 10);
+      ctx.fillStyle = '#2ecc71'; ctx.fillRect(ux - 9, uy - 6, 4, 9);
+      ctx.fillStyle = '#f1c40f'; ctx.fillRect(ux + 4, uy - 3, 10, 3);
+    } else if (e.type === 'terrorist') {
+      // 恐怖分子：胸前炸药包
+      ctx.fillStyle = '#c0392b';
+      ctx.beginPath(); ctx.arc(ux + 5, uy - 1, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f1c40f'; ctx.fillRect(ux + 4, uy - 6, 2, 3);
     } else if (e.type === 'engineer') {
       ctx.fillStyle = '#f39c12'; ctx.fillRect(ux + 4, uy - 2, 9, 5);
       ctx.fillStyle = '#ccc'; ctx.fillRect(ux + 11, uy - 4, 3, 3);
@@ -527,6 +670,62 @@ export function drawUnit(ctx, e, ex, ey2, tc, td, frameCount) {
       ctx.beginPath(); ctx.arc(0, 0, 4, 0, Math.PI * 2); ctx.fill();
       ctx.fillRect(0, -2, 10, 4);
       ctx.restore();
+    } else if (e.type === 'mcv') {
+      // 基地车：大型卡车，后部是折叠的建造厂
+      ctx.fillStyle = '#222'; ctx.fillRect(ux - 15, uy + 2, 30, 7);
+      ctx.fillStyle = td; ctx.fillRect(ux - 15, uy - 6, 30, 10);
+      ctx.fillStyle = tc; ctx.fillRect(ux - 14, uy - 8, 18, 8);
+      ctx.fillStyle = '#ecf0f1'; ctx.fillRect(ux + 6, uy - 6, 7, 4);
+      ctx.strokeStyle = '#f1c40f'; ctx.lineWidth = 1;
+      ctx.strokeRect(ux - 13, uy - 7, 16, 7);
+    } else if (e.type === 'robotTank') {
+      // 遥控坦克：低矮车体 + 天线
+      ctx.fillStyle = '#222'; ctx.fillRect(ux - 8, uy + 2, 16, 5);
+      ctx.fillStyle = tc; ctx.fillRect(ux - 8, uy - 3, 16, 6);
+      ctx.strokeStyle = '#95a5a6'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(ux - 4, uy - 3); ctx.lineTo(ux - 6, uy - 12); ctx.stroke();
+      ctx.fillStyle = '#e74c3c'; ctx.fillRect(ux - 7, uy - 13, 2, 2);
+      ctx.save();
+      ctx.translate(ux, uy);
+      ctx.rotate(e.turretDir);
+      ctx.fillStyle = '#2c3e50'; ctx.fillRect(0, -1.5, 12, 3);
+      ctx.restore();
+    } else if (e.type === 'tankDestroyer') {
+      // 坦克杀手：固定式长身管穿甲炮
+      ctx.fillStyle = '#222'; ctx.fillRect(ux - 11, uy + 2, 22, 6);
+      ctx.fillStyle = td; ctx.fillRect(ux - 11, uy - 4, 22, 8);
+      ctx.save();
+      ctx.translate(ux, uy - 1);
+      ctx.rotate(e.turretDir);
+      ctx.fillStyle = '#1abc9c'; ctx.fillRect(-3, -3, 8, 6);
+      ctx.fillStyle = '#2c3e50'; ctx.fillRect(4, -1.5, 14, 3);
+      ctx.restore();
+    } else if (e.type === 'terrorDrone') {
+      // 恐怖机器人：蜘蛛形
+      ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 2;
+      for (var lg = 0; lg < 4; lg++) {
+        var la = lg * Math.PI / 2 + Math.PI / 4;
+        ctx.beginPath(); ctx.moveTo(ux, uy);
+        ctx.lineTo(ux + Math.cos(la) * 9, uy + Math.sin(la) * 9 + Math.sin(frameCount * 0.4 + lg) * 1.5); ctx.stroke();
+      }
+      ctx.fillStyle = '#7b241c';
+      ctx.beginPath(); ctx.arc(ux, uy, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f1c40f'; ctx.fillRect(ux + 2, uy - 2, 2, 2);
+    } else if (e.type === 'teslaTank') {
+      // 磁暴坦克：车体 + 蓝色线圈
+      ctx.fillStyle = '#222'; ctx.fillRect(ux - 11, uy + 2, 22, 6);
+      ctx.fillStyle = '#5d4037'; ctx.fillRect(ux - 10, uy - 3, 20, 7);
+      ctx.fillStyle = '#8e44ad';
+      ctx.beginPath(); ctx.arc(ux, uy - 2, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#00bfff';
+      ctx.beginPath(); ctx.arc(ux, uy - 6, 3 + Math.sin(frameCount * 0.3) * 1, 0, Math.PI * 2); ctx.fill();
+    } else if (e.type === 'demoTruck') {
+      // 自爆卡车：车头 + 核弹桶
+      ctx.fillStyle = '#222'; ctx.fillRect(ux - 12, uy + 2, 24, 6);
+      ctx.fillStyle = '#7f8c8d'; ctx.fillRect(ux - 12, uy - 3, 10, 6);
+      ctx.fillStyle = '#c0392b'; ctx.fillRect(ux - 1, uy - 7, 12, 10);
+      ctx.fillStyle = '#f1c40f';
+      ctx.beginPath(); ctx.arc(ux + 5, uy - 2, 3, 0, Math.PI * 2); ctx.fill();
     } else if (e.type === 'mirage') {
       // 幻影坦克 - 伪装成树
       if (e.stealthActive && e.team !== TEAM_PLAYER) {
@@ -591,7 +790,7 @@ export function drawUnit(ctx, e, ex, ey2, tc, td, frameCount) {
       ctx.fill();
     } else if (e.type2 === TYPE_HELICOPTER) {
       // 直升机
-      ctx.fillStyle = tc;
+      ctx.fillStyle = e.type === 'nightHawk' ? '#145a32' : tc;
       ctx.fillRect(ux - 10, uy - 4, 20, 8);
       // 旋翼
       ctx.fillStyle = '#333';

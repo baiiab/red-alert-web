@@ -16,14 +16,19 @@ const PERSISTED_FIELDS = [
   // 出厂单位赴集结点标记：漏掉会让读档后单位停在原地不再转守卫
   'autoGuard',
   // 护盾提示节流：漏掉会让读档后首次受击立刻刷屏
-  'shieldFeedbackTimer'
+  'shieldFeedbackTimer',
+  // 第十轮：部署态/维修/出售/升起/运输/宝石价值
+  'deployed', 'repairing', 'selling', 'sellTimer', 'sellRefund', 'rising',
+  'hidden', 'gemValue', 'crusher', 'canDeploy'
 ];
 // {x, y} 坐标点字段
 const POINT_FIELDS = ['harvestTarget', 'rallyPoint', 'attackMoveTarget', 'guardPos'];
 // 需要复制的数组字段
 const ARRAY_FIELDS = ['requires', 'productionQueue'];
+// 乘员数组存 id，读档时按 id 回填（见 CARGO_FIELDS）
+const CARGO_FIELD = 'cargo';
 // 实体引用字段：存 id，读档时按 id 回填
-const REF_FIELDS = ['attackTarget', 'burstTarget', 'lastDamagedBy'];
+const REF_FIELDS = ['attackTarget', 'burstTarget', 'lastDamagedBy', 'repairTarget', 'parasitedBy', 'attachedTo', 'inTransport'];
 
 export class SaveManager {
   save(gameState, camera, difficulty, frameCount, enemyAI) {
@@ -47,6 +52,7 @@ export class SaveManager {
           k = REF_FIELDS[i];
           if (e[k]) obj[k] = e[k].id;
         }
+        if (e[CARGO_FIELD] && e[CARGO_FIELD].length) obj[CARGO_FIELD] = e[CARGO_FIELD].map(function(c) { return c.id; });
         return obj;
       });
       // 敌方 AI 完整状态：只存 attackWave 会导致读档后 AI 节奏（建造/进攻计时）全部重置
@@ -61,7 +67,9 @@ export class SaveManager {
         : { attackWave: enemyAI || 0 };
       var mapData = {
         terrain: gameState.map.terrain,
-        oreAmount: gameState.map.oreAmount
+        oreAmount: gameState.map.oreAmount,
+        // 矿脉中心：丢失后矿石再生会退化成满地随机长矿
+        oreFields: (gameState.map._oreFields || []).map(function(f) { return { x: f.x, y: f.y }; })
       };
       var saveObj = {
         entities: entityData,
@@ -94,7 +102,12 @@ export class SaveManager {
         enemyAI: aiState,
         fogOfWar: gameState.fogOfWar.serialize(),
         superWeapons: gameState.superWeaponManager ? gameState.superWeaponManager.serialize() : null,
-        version: 6
+        // 第十轮：侧边栏建造队列、国家、对局模式
+        buildQueues: gameState.buildQueues ? gameState.buildQueues.map(function(q) { return q.serialize(); }) : null,
+        playerCountry: gameState.playerCountry || null,
+        enemyCountry: gameState.enemyCountry || null,
+        mode: gameState.mode || 'mission',
+        version: 7
       };
       localStorage.setItem('redAlertSave', JSON.stringify(saveObj));
       return true;
@@ -119,6 +132,8 @@ export class SaveManager {
       var gameState = new GameState();
       gameState.map.terrain = save.map.terrain;
       gameState.map.oreAmount = save.map.oreAmount;
+      // 矿脉中心：v6 及之前的档没有，退化为空（再生逻辑会跳过扩散，只补存量）
+      gameState.map._oreFields = (save.map.oreFields || []).map(function(f) { return { x: f.x, y: f.y }; });
       gameState.map.occupancy = [];
       gameState.map._oreDirty = true;
       // 地形来自存档，需重建连通区域，否则寻路的不可达预检会失效
@@ -152,6 +167,15 @@ export class SaveManager {
       gameState.winner = save.winner === undefined ? -1 : save.winner;
       gameState.lowPowerAlertCooldown = save.lowPowerAlertCooldown || 0;
       gameState.underAttackAlertCooldown = save.underAttackAlertCooldown || 0;
+      // 第十轮字段（旧档缺失时保持构造器默认值）
+      if (save.buildQueues && gameState.buildQueues) {
+        for (var bqi = 0; bqi < save.buildQueues.length && bqi < gameState.buildQueues.length; bqi++) {
+          gameState.buildQueues[bqi].restore(save.buildQueues[bqi]);
+        }
+      }
+      gameState.playerCountry = save.playerCountry || null;
+      gameState.enemyCountry = save.enemyCountry || null;
+      gameState.mode = save.mode || gameState.mode;
 
       // 加载战争迷雾数据（deserialize 兼容 v2 二维数组与 v3 平铺数组）
       gameState.fogOfWar.deserialize(save.fogOfWar);
@@ -178,6 +202,7 @@ export class SaveManager {
         e.dead = false; e.deathTimer = 45;
         e.flashTimer = 0; e.lastDamagedBy = null; e.lastDamagedTimer = 0;
         e.muzzleFlash = 0; e.burstTarget = null;
+        e.cargo = []; e.repairTarget = null; e.parasitedBy = null; e.attachedTo = null; e.inTransport = null;
         if (ed.id > Entity.counter) Entity.counter = ed.id;
         entityMap[ed.id] = e;
         gameState.entities.push(e);
@@ -192,6 +217,15 @@ export class SaveManager {
         if (aed.attackTarget && entityMap[aed.attackTarget]) ae.attackTarget = entityMap[aed.attackTarget];
         if (aed.burstTarget && entityMap[aed.burstTarget]) ae.burstTarget = entityMap[aed.burstTarget];
         if (aed.lastDamagedBy && entityMap[aed.lastDamagedBy]) ae.lastDamagedBy = entityMap[aed.lastDamagedBy];
+        if (aed.repairTarget && entityMap[aed.repairTarget]) ae.repairTarget = entityMap[aed.repairTarget];
+        if (aed.parasitedBy && entityMap[aed.parasitedBy]) ae.parasitedBy = entityMap[aed.parasitedBy];
+        if (aed.attachedTo && entityMap[aed.attachedTo]) ae.attachedTo = entityMap[aed.attachedTo];
+        if (aed.inTransport && entityMap[aed.inTransport]) ae.inTransport = entityMap[aed.inTransport];
+        if (aed[CARGO_FIELD]) {
+          for (var ci = 0; ci < aed[CARGO_FIELD].length; ci++) {
+            if (entityMap[aed[CARGO_FIELD][ci]]) ae.cargo.push(entityMap[aed[CARGO_FIELD][ci]]);
+          }
+        }
       }
 
       // 超武活跃效果引用实体 id，必须在实体重建后反序列化

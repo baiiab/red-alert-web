@@ -2,17 +2,114 @@
 //
 // 从 main.js 拆出。updateUnitAI 是全局最大的函数（约 200 行），
 // 本次只做搬迁、逻辑未改，便于后续单独迭代。
+//
+// 第十轮（对齐原版）新增：碾压、美国大兵部署态、恐怖机器人寄生、自杀式单位、
+// 驶入维修站、宝石价值/矿石精炼器。
 
 import { TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, TEAM_PLAYER, TEAM_ENEMY,
-         GRASS, WATER, ORE, ROCK, CONCRETE, SAND, TREE, FPS } from './constants.js';
+         GRASS, WATER, ORE, GEM, ROCK, CONCRETE, SAND, TREE, FPS } from './constants.js';
 import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS } from './definitions.js';
 import { notify } from './Notifications.js';
 import { audioManager } from './AudioManager.js';
-import { GUARD_CHASE_RANGE, SPY_INFILTRATE_DIST, SPY_BLACKOUT_FRAMES } from './GameTuning.js';
+import { GUARD_CHASE_RANGE, SPY_INFILTRATE_DIST, SPY_BLACKOUT_FRAMES,
+         REPAIR_BAY_RANGE, CRUSH_RADIUS, GEM_VALUE_MULT, ORE_PURIFIER_BONUS,
+         PARASITE_TICK, PARASITE_DAMAGE } from './GameTuning.js';
 import { pickAttackTarget, performAttack, performBurstShot } from './Combat.js';
+import { GameMap } from './GameMap.js';
+
+/** 步兵是否可被碾压（车内的不算） */
+function isCrushable(e) {
+  return e.type2 === 'infantry' && !e.dead && !e.hidden;
+}
+
+/**
+ * 碾压（原版 Crusher）：坦克履带/轮式车辆从步兵身上碾过直接致死，敌我不分。
+ * 在 moveUnit 的每个动画步检查一次。
+ */
+function tryCrush(gameState, unit) {
+  gameState._ensureSpatial();
+  const r = CRUSH_RADIUS;
+  gameState.spatialGrid.forEachInRange(unit.x + 0.5, unit.y + 0.5, r + 1, function(t) {
+    if (t === unit || !isCrushable(t)) return;
+    if (t.invulnerable) return;
+    const dx = t.x - unit.x, dy = t.y - unit.y;
+    if (dx * dx + dy * dy > r * r) return;
+    gameState.addFloatingText(t.getCenterX(), t.getCenterY() - 10, '碾压!', '#e74c3c');
+    gameState.addExplosion(t.getCenterX(), t.getCenterY(), 10, 'fire');
+    gameState.damageEntity(t, t.hp + 999, unit);
+  });
+}
+
+/**
+ * 恐怖机器人寄生（原版 Terror Drone）：钻进敌方车辆，持续造成伤害直到车辆被毁；
+ * 车辆进维修站可清除。返回 true 表示已附着（本帧不再射击）。
+ */
+function tryTerrorDroneAttach(gameState, unit, target) {
+  if (!unit.terrorDrone) return false;
+  if (target.isBuilding || target.isAirUnit || target.type2 === 'infantry') return false;
+  if (target.parasitedBy && !target.parasitedBy.dead) return false;
+  unit.attackTarget = null;
+  unit.path = []; unit.pathIndex = 0;
+  unit.guardPos = null; unit.attackMoveTarget = null;
+  unit.attachedTo = target;
+  target.parasitedBy = unit;
+  if (unit.team === TEAM_ENEMY && target.team === TEAM_PLAYER) {
+    notify('警告：' + target.name + ' 被恐怖机器人侵入！', 'danger');
+  }
+  gameState.addFloatingText(target.getCenterX(), target.getCenterY() - 14, '寄生!', '#c0392b');
+  return true;
+}
+
+/** 自杀式单位引爆（恐怖分子 / 自爆卡车） */
+function detonateSuicide(gameState, unit, target) {
+  const cx = unit.getCenterX(), cy = unit.getCenterY();
+  gameState.addExplosion(cx, cy, unit.type === 'demoTruck' ? 60 : 28, 'big');
+  if (gameState._playExplosionSound) gameState._playExplosionSound();
+  if (target && !target.dead && target.getCenterX) {
+    gameState.damageEntity(target, Math.max(1, Math.floor(unit.damage * 1.2)), unit);
+  }
+  if (unit.splashRadius > 0) {
+    gameState.applySplashDamage(cx, cy, unit.splashRadius, unit.damage, unit.team, unit, unit);
+  }
+  gameState.removeEntity(unit, 1);
+}
 
 export function updateUnitAI(gameState, unit, frameCount) {
+  if (unit.hidden) return; // 在运输载具内
   if (unit.chronoStun > 0) return; // 超时空传送后的短暂眩晕
+
+  // 恐怖机器人已寄生：贴着宿主移动并周期性造成伤害
+  if (unit.attachedTo) {
+    var host = unit.attachedTo;
+    if (host.dead) { unit.attachedTo = null; return; }
+    unit.x = host.x; unit.y = host.y;
+    unit.path = []; unit.pathIndex = 0;
+    if (frameCount % PARASITE_TICK === (unit.id % PARASITE_TICK)) {
+      gameState.damageEntity(host, PARASITE_DAMAGE, unit);
+    }
+    return;
+  }
+
+  // 驶向维修站（右键己方维修站下达）：到站即停，由 updateRepairBays 逐帧修复
+  if (unit.repairTarget && !unit.isAirUnit) {
+    var bay = unit.repairTarget;
+    if (bay.dead || bay.team !== unit.team || unit.hp >= unit.maxHp) { unit.repairTarget = null; }
+    else {
+      var bdx0 = unit.x - bay.x - bay.size / 2, bdy0 = unit.y - bay.y - bay.size / 2;
+      if (bdx0 * bdx0 + bdy0 * bdy0 < (REPAIR_BAY_RANGE - 1) * (REPAIR_BAY_RANGE - 1)) {
+        unit.path = []; unit.pathIndex = 0;
+      } else {
+        if (unit.path.length === 0 || unit.pathIndex >= unit.path.length || unit.pathRecalcTimer <= 0) {
+          unit.path = gameState.map.findPath(Math.floor(unit.x), Math.floor(unit.y), Math.floor(bay.x + bay.size / 2), Math.floor(bay.y + bay.size / 2), 3000, unit);
+          unit.pathIndex = 0;
+          unit.pathRecalcTimer = 60;
+        }
+        moveUnit(gameState, unit);
+      }
+      return;
+    }
+  }
+
   if (updateSpyInfiltration(gameState, unit)) return; // 间谍：触碰到敌方建筑即渗透并消失
   if (unit.type2 === 'harvester') { updateHarvesterAI(gameState, unit); return; }
   // 空军：弹药耗尽自动返场（最近基地/矿厂）补充
@@ -56,15 +153,18 @@ export function updateUnitAI(gameState, unit, frameCount) {
       } else {
         // 任务建筑必须摧毁，防止工程师占领后绕过前哨/护盾流程造成软锁。
         if (gameState.isMissionObjective && gameState.isMissionObjective(tgt)) {
-          if (unit.team === TEAM_PLAYER) notify('\u4efb\u52a1\u76ee\u6807\u65e0\u6cd5\u5360\u9886\uff0c\u8bf7\u76f4\u63a5\u6467\u6bc1', 'warn');
+          if (unit.team === TEAM_PLAYER) notify('任务目标无法占领，请直接摧毁', 'warn');
           unit.attackTarget = null;
           unit.path = [];
           unit.pathIndex = 0;
           return;
         }
-        if (unit.team === TEAM_PLAYER) notify('\u5360\u9886\u4e86 ' + tgt.name + '\uff01', 'info');
+        if (unit.team === TEAM_PLAYER) notify('占领了 ' + tgt.name + '！', 'info');
         gameState.map.clearOccupancy(tgt);
         tgt.team = unit.team;
+        tgt.faction = unit.faction || gameState.getFaction(unit.team);
+        // 占领来的建筑停止维修/出售等状态
+        tgt.repairing = false; tgt.selling = false;
         gameState._listDirty = true; // 归属变了，四张列表缓存都要重建
         // 占领会改变建筑归属，精炼厂缓存需失效并重算
         if (tgt.type === 'refinery' || tgt.type === 'base') gameState._refineryDirty = true;
@@ -122,16 +222,23 @@ export function updateUnitAI(gameState, unit, frameCount) {
     var atX = unit.attackTarget.x + (unit.attackTarget.isBuilding ? unit.attackTarget.size / 2 : 0.5);
     var atY = unit.attackTarget.y + (unit.attackTarget.isBuilding ? unit.attackTarget.size / 2 : 0.5);
     var adx = unit.x + 0.5 - atX, ady = unit.y + 0.5 - atY;
-    if (adx * adx + ady * ady <= unit.range * unit.range && unit.damage > 0) {
+    var inRange = adx * adx + ady * ady <= unit.range * unit.range;
+    if (inRange && unit.damage > 0) {
       unit.path = [];
       unit.pathIndex = 0;
       unit.turretDir = Math.atan2(atY - unit.y - 0.5, atX - unit.x - 0.5);
-      if (unit.fireCooldown <= 0 && unit.canAttack(unit.attackTarget)) performAttack(gameState, unit, unit.attackTarget);
+      if (unit.fireCooldown <= 0 && unit.canAttack(unit.attackTarget)) {
+        if (unit.suicide) { detonateSuicide(gameState, unit, unit.attackTarget); return; }
+        if (tryTerrorDroneAttach(gameState, unit, unit.attackTarget)) return;
+        performAttack(gameState, unit, unit.attackTarget);
+      }
     } else {
       // 追击途中若有别的敌人进入射程，边追边打，不必等原目标进入射程
       if (unit.damage > 0 && unit.fireCooldown <= 0) {
         var opp = pickAttackTarget(unit, gameState.getEnemiesInRange(unit, unit.range));
         if (opp) {
+          if (unit.suicide) { detonateSuicide(gameState, unit, opp); return; }
+          if (tryTerrorDroneAttach(gameState, unit, opp)) return;
           unit.turretDir = Math.atan2(opp.getCenterY() - unit.getCenterY(), opp.getCenterX() - unit.getCenterX());
           performAttack(gameState, unit, opp);
         }
@@ -168,6 +275,7 @@ export function updateUnitAI(gameState, unit, frameCount) {
     var gInRange = pickAttackTarget(unit, gameState.getEnemiesInRange(unit, unit.range));
     if (gInRange) {
       if (unit.fireCooldown <= 0 && unit.canAttack(gInRange)) {
+        if (unit.suicide) { detonateSuicide(gameState, unit, gInRange); return; }
         unit.turretDir = Math.atan2(gInRange.getCenterY() - unit.getCenterY(),
                                     gInRange.getCenterX() - unit.getCenterX());
         performAttack(gameState, unit, gInRange);
@@ -176,9 +284,9 @@ export function updateUnitAI(gameState, unit, frameCount) {
     }
     var gdx = unit.x - unit.guardPos.x, gdy = unit.y - unit.guardPos.y;
     var gd2 = gdx * gdx + gdy * gdy;
-    // 2) 射程外但在警戒范围内：有限追击，追出太远就放弃
+    // 2) 射程外但在警戒范围内：有限追击，追出太远就放弃（部署态不追击）
     var gNear = pickAttackTarget(unit, gameState.getEnemiesInRange(unit, unit.range + 3));
-    if (gNear && gd2 < GUARD_CHASE_RANGE * GUARD_CHASE_RANGE) {
+    if (gNear && gd2 < GUARD_CHASE_RANGE * GUARD_CHASE_RANGE && !unit.deployed) {
       unit.attackTarget = gNear;
       return;
     }
@@ -220,9 +328,13 @@ export function updateUnitAI(gameState, unit, frameCount) {
     if (cl2) {
       var cdx = (cl2.x + (cl2.isBuilding ? cl2.size / 2 : 0.5)) - (unit.x + 0.5),
           cdy = (cl2.y + (cl2.isBuilding ? cl2.size / 2 : 0.5)) - (unit.y + 0.5);
-      if (cdx * cdx + cdy * cdy <= unit.range * unit.range) performAttack(gameState, unit, cl2);
-      // 只有 AI 会自动追出射程；玩家单位不擅自脱离玩家下达的移动命令
-      else if (unit.team === TEAM_ENEMY) unit.attackTarget = cl2;
+      if (cdx * cdx + cdy * cdy <= unit.range * unit.range) {
+        if (unit.suicide) { detonateSuicide(gameState, unit, cl2); return; }
+        if (tryTerrorDroneAttach(gameState, unit, cl2)) return;
+        performAttack(gameState, unit, cl2);
+      }
+      // 只有 AI 会自动追出射程；玩家单位不擅自脱离玩家下达的移动命令；部署态不追
+      else if (unit.team === TEAM_ENEMY && !unit.deployed) unit.attackTarget = cl2;
     }
   }
   if (unit.team === TEAM_ENEMY && unit.lastDamagedBy && !unit.lastDamagedBy.dead && unit.lastDamagedTimer > 0 && !unit.attackTarget) {
@@ -240,10 +352,9 @@ export function updateHarvesterAI(gameState, unit) {
     var refY = Math.floor(ref.y) + Math.floor(ref.size / 2);
     var refdx = unit.x - refX, refdy = unit.y - refY;
     if (refdx * refdx + refdy * refdy < 9) {
-      if (unit.team === TEAM_PLAYER) { gameState.playerCredits += unit.ore; gameState.stats.oreGathered += unit.ore; }
-      else gameState.enemyCredits += unit.ore;
-      gameState.addFloatingText(ref.getCenterX(), ref.getCenterY() - 12, '+' + unit.ore, '#f1c40f');
+      depositOre(gameState, unit, ref);
       unit.ore = 0;
+      unit.gemValue = 0;
       unit.returningToRefinery = false;
       unit.path = [];
       unit.pathIndex = 0;
@@ -273,11 +384,17 @@ export function updateHarvesterAI(gameState, unit) {
     unit.harvestTimer++;
     if (unit.harvestTimer >= 10) {
       unit.harvestTimer = 0;
-      if (gameState.map.terrain[unit.harvestTarget.y] && gameState.map.terrain[unit.harvestTarget.y][unit.harvestTarget.x] === ORE && gameState.map.oreAmount[unit.harvestTarget.y][unit.harvestTarget.x] > 0) {
-        var amt = Math.min(30, unit.capacity - unit.ore, gameState.map.oreAmount[unit.harvestTarget.y][unit.harvestTarget.x]);
+      var row = gameState.map.oreAmount[unit.harvestTarget.y];
+      var tt = gameState.map.terrain[unit.harvestTarget.y] && gameState.map.terrain[unit.harvestTarget.y][unit.harvestTarget.x];
+      if (row && GameMap.isMinable(tt) && row[unit.harvestTarget.x] > 0) {
+        var amt = Math.min(30, unit.capacity - unit.ore, row[unit.harvestTarget.x]);
         unit.ore += amt;
-        gameState.map.oreAmount[unit.harvestTarget.y][unit.harvestTarget.x] -= amt;
-        if (gameState.map.oreAmount[unit.harvestTarget.y][unit.harvestTarget.x] <= 0) {
+        // 宝石：同样占载重，但价值是矿石的 GEM_VALUE_MULT 倍，差额记在 gemValue
+        var mult = gameState.map.oreValueMultAt(unit.harvestTarget.x, unit.harvestTarget.y);
+        if (mult > 1) unit.gemValue = (unit.gemValue || 0) + amt * (mult - 1);
+        row[unit.harvestTarget.x] -= amt;
+        if (row[unit.harvestTarget.x] <= 0) {
+          // 矿脉枯竭：变回草地，缓存中移除
           gameState.map.terrain[unit.harvestTarget.y][unit.harvestTarget.x] = GRASS;
           gameState.map._removeOreFromCache(unit.harvestTarget.x, unit.harvestTarget.y);
           unit.harvestTarget = null;
@@ -296,7 +413,21 @@ export function updateHarvesterAI(gameState, unit) {
   }
 }
 
+/**
+ * 卸矿结算：资金 = 载重 + 宝石差额；有矿石精炼器的一方额外 +25%（原版 Ore Purifier）。
+ */
+export function depositOre(gameState, unit, ref) {
+  var value = unit.ore + (unit.gemValue || 0);
+  if (gameState.hasBuilding(unit.team, 'orePurifier')) value = Math.floor(value * (1 + ORE_PURIFIER_BONUS));
+  if (unit.team === TEAM_PLAYER) { gameState.playerCredits += value; gameState.stats.oreGathered += value; }
+  else gameState.enemyCredits += value;
+  gameState.addFloatingText(ref.getCenterX(), ref.getCenterY() - 12, '+$' + value, '#f1c40f');
+  return value;
+}
+
 export function moveUnit(gameState, unit) {
+  // 部署态的美国大兵不可移动（原版部署后架起沙袋）；收到移动命令会先由输入层收起
+  if (unit.deployed) return;
   if (unit.path.length > 0 && unit.pathIndex < unit.path.length) {
     var wp = unit.path[unit.pathIndex];
     var occ = gameState.map.occupancy[wp.y] && gameState.map.occupancy[wp.y][wp.x];
@@ -333,7 +464,18 @@ export function moveUnit(gameState, unit) {
     if (dist < ms) { unit.x = tx; unit.y = ty; unit.pathIndex++; }
     else { unit.x += dx / dist * ms; unit.y += dy / dist * ms; unit.direction = Math.atan2(dy, dx); unit.turretDir = unit.direction; }
     unit.animTimer++;
-    if (unit.animTimer > 6) { unit.animTimer = 0; unit.animFrame = (unit.animFrame + 1) % 4; }
+    if (unit.animTimer > 6) {
+      unit.animTimer = 0; unit.animFrame = (unit.animFrame + 1) % 4;
+    }
+    // 碾压：移动中每帧检查。原先只在动画步（约 7 帧一次）检查，坦克恰好停在
+    // 步兵所在的最后一个路点时会漏判（到站后不再进入本分支，步兵站在履带上安然无恙）
+    if (unit.crusher && !unit.isAirUnit) tryCrush(gameState, unit);
+    unit._idleTicks = 0;
+    return;
+  }
+  // 原地不动的碾压单位：步兵自己撞上停着的坦克同样致死（低频节流，每 15 帧一次）
+  if (unit.crusher && !unit.isAirUnit && !unit.dead && !unit.hidden) {
+    if (++unit._idleTicks >= 15) { unit._idleTicks = 0; tryCrush(gameState, unit); }
   }
 }
 
@@ -357,10 +499,10 @@ export function updateSpyInfiltration(gameState, unit) {
     var pool = enemyIsPlayer ? gameState.playerCredits : gameState.enemyCredits;
     var msg = '';
 
-    if (t.type === 'powerPlant') {
+    if (t.type === 'powerPlant' || t.type === 'sovietPower' || t.type === 'nuclearReactor') {
       if (enemyIsPlayer) gameState.playerPowerBlackout = SPY_BLACKOUT_FRAMES;
       else gameState.enemyPowerBlackout = SPY_BLACKOUT_FRAMES;
-      msg = '\u7535\u5382\u88ab\u6e17\u900f\uff0c\u7535\u529b\u4e2d\u65ad 15 \u79d2';
+      msg = '电厂被渗透，电力中断 15 秒';
     } else if (t.type === 'barracks' || t.type === 'warFactory') {
       // 渗透生产建筑：己方现有部队全部晋升为老兵
       var promoted = 0;
@@ -369,22 +511,120 @@ export function updateSpyInfiltration(gameState, unit) {
         if (u.dead || u.isBuilding || u.team !== unit.team) continue;
         if (u.veterancy < 1) { u.veterancy = 1; promoted++; }
       }
-      msg = '\u90e8\u961f\u664b\u5347\uff1a' + promoted + ' \u4e2a\u5355\u4f4d\u6210\u4e3a\u8001\u5175';
+      msg = '部队晋升：' + promoted + ' 个单位成为老兵';
     } else {
       // 矿厂 / 雷达 / 其他：按建筑类型窃取资金或情报
       var ratio = (t.type === 'refinery') ? 0.25 : 0.1;
       var stolen = Math.floor(pool * ratio);
       if (enemyIsPlayer) { gameState.playerCredits -= stolen; gameState.enemyCredits += stolen; }
       else { gameState.enemyCredits -= stolen; gameState.playerCredits += stolen; }
-      msg = (t.type === 'refinery' ? '\u5077\u53d6\u8d44\u91d1 ' : '\u83b7\u53d6\u60c5\u62a5\uff0c\u7b79\u6b3e ') + '$' + stolen;
+      msg = (t.type === 'refinery' ? '偷取资金 ' : '获取情报，筹款 ') + '$' + stolen;
     }
 
-    notify((unit.team === TEAM_PLAYER ? '\u6e17\u900f\u6210\u529f\uff1a' : '\u8b66\u544a\uff1a') + msg,
+    notify((unit.team === TEAM_PLAYER ? '渗透成功：' : '警告：') + msg,
            unit.team === TEAM_PLAYER ? 'info' : 'danger');
-    gameState.addFloatingText(t.getCenterX(), t.getCenterY() - 16, '\u6e17\u900f!', '#95a5a6');
+    gameState.addFloatingText(t.getCenterX(), t.getCenterY() - 16, '渗透!', '#95a5a6');
     gameState.removeEntity(unit, 1);
     infiltrated = true;
     return true; // 已渗透，提前终止遍历
   });
   return infiltrated;
+}
+
+/**
+ * 运输载具装载（原版：步兵右键进入己方多功能步兵车/夜鹰/履带车等）。
+ * 返回 true 表示装载成功。装载后步兵从战场上消失（hidden），随载具移动。
+ */
+export function loadIntoTransport(gameState, infantry, transport) {
+  if (!infantry || !transport || infantry.dead || transport.dead) return false;
+  if (infantry.type2 !== 'infantry' || infantry.isBuilding || transport.isBuilding) return false;
+  if (transport.team !== infantry.team) return false;
+  if (!(transport.transport > 0) || transport.cargo.length >= transport.transport) return false;
+  if (infantry === transport) return false;
+  infantry.hidden = true;
+  infantry.path = []; infantry.pathIndex = 0; infantry.attackTarget = null;
+  infantry.guardPos = null; infantry.attackMoveTarget = null;
+  if (infantry.deployed) infantry.applyDeployState(false);
+  infantry.inTransport = transport;
+  infantry.selected = false;
+  transport.cargo.push(infantry);
+  gameState._listDirty = true;
+  gameState.spatialDirty = true;
+  applyTransportWeapon(transport);
+  return true;
+}
+
+/** 多功能步兵车武器随乘员变化（原版 IFV）：火箭/防空步兵 → 火箭弹且可对空 */
+function applyTransportWeapon(transport) {
+  if (transport.type !== 'ifv') return;
+  var p = transport.cargo[0];
+  var def = UNIT_DEFS[transport.type];
+  if (!p) {
+    transport.damage = def.damage; transport.range = def.range;
+    transport.damageType = 'bullet'; transport.antiAir = false;
+    return;
+  }
+  transport.damage = Math.round(def.damage * 1.6);
+  transport.range = def.range + 1;
+  var explosive = p.type === 'rocket' || p.type === 'flakTrooper';
+  transport.damageType = explosive ? 'rocket' : 'bullet';
+  transport.antiAir = explosive || !!p.antiAir;
+}
+
+/** 运输载具卸载：在载具周围找空位放下全部乘员 */
+export function unloadTransport(gameState, transport) {
+  if (!transport || transport.dead || transport.cargo.length === 0) return [];
+  var out = [];
+  var cargo = transport.cargo.slice();
+  transport.cargo.length = 0;
+  var n = 0;
+  for (var i = 0; i < cargo.length; i++) {
+    var p = cargo[i];
+    if (!p || p.dead) continue;
+    var spot = null;
+    for (var radius = 0; radius <= 3 && !spot; radius++) {
+      for (var oy = -radius; oy <= radius && !spot; oy++) {
+        for (var ox = -radius; ox <= radius && !spot; ox++) {
+          if (Math.max(Math.abs(ox), Math.abs(oy)) !== radius) continue;
+          var px = Math.floor(transport.x) + ox, py = Math.floor(transport.y) + oy;
+          if (px < 0 || px >= MAP_WIDTH || py < 0 || py >= MAP_HEIGHT) continue;
+          if (transport.isAirUnit || gameState.map.isPassable(px, py)) spot = { x: px + 0.5, y: py + 0.5 };
+        }
+      }
+    }
+    if (!spot) spot = { x: transport.x, y: transport.y + 0.5 * (++n) };
+    p.x = spot.x; p.y = spot.y;
+    p.hidden = false; p.inTransport = null;
+    p.path = []; p.pathIndex = 0;
+    p.guardPos = { x: Math.floor(p.x), y: Math.floor(p.y) };
+    out.push(p);
+  }
+  applyTransportWeapon(transport);
+  gameState._listDirty = true;
+  gameState.spatialDirty = true;
+  if (transport.team === TEAM_PLAYER) notify('已卸载 ' + out.length + ' 名步兵', 'info');
+  return out;
+}
+
+/**
+ * 基地车展开为建造厂（原版 MCV Deploy）：需 3×3 可建且紧邻己方建筑。
+ * 返回新建的建造厂或 null。
+ */
+export function deployMCV(gameState, mcv) {
+  if (!mcv || !mcv.isMCV || mcv.dead) return null;
+  var x = Math.floor(mcv.x) - 1, y = Math.floor(mcv.y) - 1;
+  // 车自身站的格子被自己占着：先把车挪开再判定
+  var ox = mcv.x, oy = mcv.y;
+  mcv.x = -10; mcv.y = -10;
+  var ok = gameState.map.isBuildable(x, y, 3) && gameState.map.isNearBuilding(x, y, 3, mcv.team);
+  mcv.x = ox; mcv.y = oy;
+  if (!ok) {
+    if (mcv.team === TEAM_PLAYER) notify('无法展开：需要 3×3 空地且紧邻己方建筑', 'warn');
+    return null;
+  }
+  gameState.removeEntity(mcv, 1, true);
+  var base = gameState.spawnEntity('base', mcv.team, x, y);
+  base.faction = mcv.faction || gameState.getFaction(mcv.team);
+  if (mcv.team === TEAM_PLAYER) { notify('基地车已展开为建造厂', 'info'); audioManager.playBuild(); }
+  return base;
 }

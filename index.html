@@ -11,22 +11,45 @@
 <div id="startScreen">
   <h1>RED ALERT</h1>
   <h2>红警网页复刻版</h2>
-  <p class="sub">行动「断链」 · 摧毁前哨、抵御反扑、总攻主基地 · 非官方复刻，与 EA 无关</p>
-  <div class="mode-container">
-    <div class="mode-card easy" onclick="startGame('easy')">
-      <h3>简单</h3>
-      <p>AI 资源较少<br>进攻缓慢温和<br>新手入门推荐</p>
-    </div>
-    <div class="mode-card normal" onclick="startGame('normal')">
-      <h3>普通</h3>
-      <p>平衡的对战体验<br>AI 拥有完整科技<br>战术挑战</p>
-    </div>
-    <div class="mode-card hard" onclick="startGame('hard')">
-      <h3>困难</h3>
-      <p>AI 资源充裕<br>快速扩张+频繁攻击<br>极限战术挑战</p>
+  <p class="sub">对齐原版：阵营 · 9 国 · 侧边栏建造 · 低电力 · 碾压 · 宝石 · 非官方复刻，与 EA 无关</p>
+
+  <div class="setup-block">
+    <div class="setup-label">对局模式</div>
+    <div class="seg" id="modeSeg">
+      <div class="seg-item active" data-mode="classic" onclick="raSetMode('classic')" title="摧毁敌方全部建筑（含未展开的基地车）即获胜">经典遭遇战</div>
+      <div class="seg-item" data-mode="mission" onclick="raSetMode('mission')" title="三阶段任务：摧毁前哨、抵御反扑、总攻主基地">行动「断链」</div>
     </div>
   </div>
-  <p class="start-hint">左键选择 &nbsp;·&nbsp; 右键移动/攻击 &nbsp;·&nbsp; 拖拽框选 &nbsp;·&nbsp; Ctrl+数字 编队</p>
+
+  <div class="setup-block">
+    <div class="setup-label">阵营 / 国家</div>
+    <div class="seg" id="factionSeg">
+      <div class="seg-item allied active" data-faction="allied" onclick="raSetFaction('allied')">盟军</div>
+      <div class="seg-item soviet" data-faction="soviet" onclick="raSetFaction('soviet')">苏联</div>
+    </div>
+    <div class="country-row" id="countryRow"></div>
+    <div class="country-perk" id="countryPerk"></div>
+  </div>
+
+  <div class="setup-block">
+    <div class="setup-label">难度 <span class="setup-note">点击开始游戏 · 初始资金 $10000</span></div>
+    <div class="mode-container">
+      <div class="mode-card easy" onclick="raLaunch('easy')">
+        <h3>简单</h3>
+        <p>AI 资源较少<br>进攻缓慢温和<br>新手入门推荐</p>
+      </div>
+      <div class="mode-card normal" onclick="raLaunch('normal')">
+        <h3>普通</h3>
+        <p>平衡的对战体验<br>AI 拥有完整科技<br>战术挑战</p>
+      </div>
+      <div class="mode-card hard" onclick="raLaunch('hard')">
+        <h3>困难</h3>
+        <p>AI 资源充裕<br>快速扩张+频繁攻击<br>极限战术挑战</p>
+      </div>
+    </div>
+  </div>
+  <p class="start-hint">左键选择 · 右键移动/攻击 · <b>D</b> 部署/展开 · 点条目开始建造，造好再点一下放置 · 右键条目取消 · Ctrl+数字 编队</p>
+  <p class="start-hint small" id="raSummary"></p>
 </div>
 
 <div id="gameOver">
@@ -42,7 +65,7 @@
   <div class="res-group">
     <div class="res-icon res-credits">$</div>
     <span class="res-label">资金</span>
-    <span class="res-value" id="resCredits">5000</span>
+    <span class="res-value" id="resCredits">10000</span>
   </div>
   <span class="sep">|</span>
   <div class="res-group">
@@ -66,7 +89,7 @@
 <section id="missionPanel" aria-label="作战任务" style="display:none"></section>
 
 <div id="sidebar">
-  <div id="sidebarHeader">RED ALERT</div>
+  <div id="sidebarHeader"><span id="sideFaction">RED ALERT</span></div>
   <div id="buildTabs">
     <div class="build-tab active" data-tab="buildings" onclick="switchTab('buildings')">建筑</div>
     <div class="build-tab" data-tab="units" onclick="switchTab('units')">单位</div>
@@ -87,13 +110,14 @@
   </div>
   <div id="minimap">
     <canvas id="minimapCanvas"></canvas>
-    <div id="minimapLabel">MINIMAP</div>
+    <div id="minimapLabel">雷达未建成</div>
     <div id="minimapStats"></div>
   </div>
   <div id="hotkeys">
     <div class="hk"><span>S</span>停</div>
     <div class="hk"><span>A</span>攻</div>
     <div class="hk"><span>G</span>护</div>
+    <div class="hk"><span>D</span>部署</div>
     <div class="hk"><span>Ctrl+A</span>全选</div>
     <div class="hk"><span>Space</span>暂停</div>
     <div class="hk"><span>F5</span>存档</div>
@@ -116,6 +140,11 @@
     <div class="row"><span class="desc">停止当前命令</span><span class="key">S</span></div>
     <div class="row"><span class="desc">主动攻击模式</span><span class="key">A</span></div>
     <div class="row"><span class="desc">守卫位置 (Guard)</span><span class="key">G</span></div>
+    <div class="row"><span class="desc">部署 / 收起：美国大兵架沙袋、基地车展开、运输载具卸载</span><span class="key">D</span></div>
+    <div class="row"><span class="desc">放置建筑：侧边栏点条目开始建造（逐帧扣款）→ 就绪后再点一下 → 点地图；按住 Shift 连放</span><span class="key">左键</span></div>
+    <div class="row"><span class="desc">取消放置（已就绪的条目保留）/ 取消建造退款</span><span class="key">右键 / 右键条目</span></div>
+    <div class="row"><span class="desc">步兵进入己方运输载具 / 车辆驶入维修站</span><span class="key">右键点击目标</span></div>
+    <div class="row"><span class="desc">维修（开关：逐帧回血扣费）/ 出售（按血量返款 50%）</span><span class="key">🔧 / 💰 后左键建筑</span></div>
     <div class="row"><span class="desc">全选己方单位</span><span class="key">Ctrl+A</span></div>
     <div class="row"><span class="desc">建立编队 1-9</span><span class="key">Ctrl+数字</span></div>
     <div class="row"><span class="desc">召回编队 1-9</span><span class="key">数字键</span></div>
@@ -133,6 +162,65 @@
 </div>
 
 <div id="notification"></div>
+<script>
+// 开局选项（经典遭遇战 · 盟军 · 美国为默认；startGame(diff) 不传参仍为旧的「断链」默认值）
+var raSel = { mode: 'classic', faction: 'allied', country: 'usa' };
+function raSetMode(m) {
+  raSel.mode = m;
+  document.querySelectorAll('#modeSeg .seg-item').forEach(function(el) { el.classList.toggle('active', el.getAttribute('data-mode') === m); });
+  raSummary();
+}
+function raSetFaction(f) {
+  raSel.faction = f;
+  document.querySelectorAll('#factionSeg .seg-item').forEach(function(el) { el.classList.toggle('active', el.getAttribute('data-faction') === f); });
+  raRenderCountries();
+}
+function raSetCountry(c) {
+  raSel.country = c;
+  document.querySelectorAll('#countryRow .seg-item').forEach(function(el) { el.classList.toggle('active', el.getAttribute('data-country') === c); });
+  raRenderPerk();
+}
+function raLaunch(diff) { startGame(diff, { mode: raSel.mode, faction: raSel.faction, country: raSel.country }); }
+function raSummary() {
+  var el = document.getElementById('raSummary');
+  if (!el) return;
+  el.textContent = raSel.mode === 'classic'
+    ? '经典遭遇战：摧毁敌方全部建筑（含基地车）即获胜；低电力时生产减半、雷达离线'
+    : '行动「断链」：先拔两座前哨，再总攻主基地（前哨摧毁会触发反扑）';
+}
+</script>
+<script type="module">
+import { COUNTRIES, FACTION_NAMES } from './src/definitions.js';
+function raRenderCountries() {
+  var row = document.getElementById('countryRow');
+  if (!row) return;
+  row.innerHTML = '';
+  Object.keys(COUNTRIES).forEach(function(key) {
+    var c = COUNTRIES[key];
+    if (c.faction !== raSel.faction) return;
+    var el = document.createElement('div');
+    el.className = 'seg-item country' + (raSel.faction === 'allied' ? ' allied' : ' soviet') + (raSel.country === key ? ' active' : '');
+    el.setAttribute('data-country', key);
+    el.textContent = c.name;
+    el.onclick = function() { raSetCountry(key); };
+    row.appendChild(el);
+  });
+  // 切换阵营后原国家不属于该阵营：回到该阵营默认国家
+  if (!row.querySelector('.active')) {
+    raSetCountry(Object.keys(COUNTRIES).find(function(k) { return COUNTRIES[k].faction === raSel.faction; }));
+  } else raRenderPerk();
+}
+function raRenderPerk() {
+  var el = document.getElementById('countryPerk');
+  var c = COUNTRIES[raSel.country];
+  if (el && c) el.textContent = FACTION_NAMES[c.faction] + ' · ' + c.name + '：' + c.perk;
+}
+// 模块作用域内的函数不是全局变量，经典 <script> 里的 raSetFaction 要通过 window 调用
+window.raRenderCountries = raRenderCountries;
+window.raRenderPerk = raRenderPerk;
+raRenderCountries();
+raSummary();
+</script>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

@@ -142,7 +142,9 @@ body {
 .build-tab:hover:not(.active) { color: #ccc; background: #1a1a2e; }
 
 #buildList {
-  flex: 1; overflow-y: auto; padding: 6px;
+  /* min-height:0 必须有：flex 列布局里默认 min-height:auto 会被内容撑开，条目一多就把
+     小地图/操作按钮挤出屏幕（第十轮补全建筑后条目从 8 个增到 12 个，问题暴露） */
+  flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 6px;
   scrollbar-width: thin; scrollbar-color: #c0392b #0a0a14;
 }
 #buildList::-webkit-scrollbar { width: 6px; }
@@ -202,6 +204,12 @@ body {
 }
 .faction-allied { background: #1a5276; color: #9fd4f1; }
 .faction-soviet { background: #7b241c; color: #f1b0a9; }
+.build-item-faction.country { background: #4a3b0a; color: #f5d7a0; }
+/* 侧边栏建筑条目的建造状态：在建（时钟进度）/ 就绪（闪烁） */
+.build-item.in-progress { border-color: #f39c12; }
+.build-item.ready.disabled { opacity: 1; cursor: pointer; filter: none; }
+.build-item-queue.ready { background: #2ecc71; color: #06120a; }
+.build-item-queue.progress { background: #f39c12; }
 /* 不可建造的原因（如「需要 盟军科技中心」） */
 .build-item-reason { color: #e67e22; }
 
@@ -301,7 +309,7 @@ body {
   background: radial-gradient(ellipse at center, #1a0505 0%, #000 60%);
   z-index: 100; display: flex; flex-direction: column;
   align-items: center; justify-content: center;
-  overflow: hidden;
+  overflow-x: hidden; overflow-y: auto;
 }
 #startScreen::before {
   content: ''; position: absolute; inset: 0;
@@ -311,22 +319,43 @@ body {
   pointer-events: none;
 }
 #startScreen h1 {
-  font-size: 72px; color: #c0392b;
+  font-size: 56px; color: #c0392b;
   text-shadow:
     0 0 20px #c0392b, 0 0 40px #c0392b,
     0 0 80px #7b241c, 0 4px 8px rgba(0,0,0,0.8);
-  letter-spacing: 14px; margin-bottom: 4px;
+  letter-spacing: 14px; margin-bottom: 2px;
   animation: pulse 2.5s ease-in-out infinite;
   font-weight: 900;
 }
 #startScreen h2 {
-  font-size: 20px; color: #666;
-  letter-spacing: 8px; margin-bottom: 14px;
+  font-size: 16px; color: #666;
+  letter-spacing: 8px; margin-bottom: 6px;
 }
 #startScreen .sub {
-  font-size: 13px; color: #444;
-  margin-bottom: 48px; letter-spacing: 2px;
+  font-size: 12px; color: #444;
+  margin-bottom: 14px; letter-spacing: 2px;
 }
+/* ===== 开局设置：模式 / 阵营 / 国家 ===== */
+.setup-block { z-index: 1; margin-bottom: 12px; display: flex; flex-direction: column; align-items: center; }
+.setup-label { color: #888; font-size: 11px; letter-spacing: 3px; margin-bottom: 6px; text-transform: uppercase; }
+.setup-note { color: #444; letter-spacing: 0; margin-left: 8px; text-transform: none; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.seg-item {
+  padding: 6px 14px; font-size: 12px; color: #777; cursor: pointer;
+  border: 1px solid #2a2a2a; background: rgba(0,0,0,0.4); border-radius: 4px;
+  transition: all 0.2s; letter-spacing: 1px; user-select: none;
+}
+.seg-item:hover { border-color: #666; color: #bbb; }
+.seg-item.active { color: #fff; border-color: #c0392b; background: rgba(192,57,43,0.2); box-shadow: 0 0 10px rgba(192,57,43,0.3); }
+.seg-item.allied.active { border-color: #4a9fd4; background: rgba(74,159,212,0.18); box-shadow: 0 0 10px rgba(74,159,212,0.3); }
+.seg-item.soviet.active { border-color: #c0392b; }
+.seg-item.country { padding: 5px 12px; font-size: 12px; }
+.country-row { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.country-perk { color: #9a9a9a; font-size: 11px; margin-top: 6px; min-height: 14px; letter-spacing: 0.5px; }
+.setup-label { color: #9a9a9a; }
+#startScreen .mode-container { margin-bottom: 4px; }
+#startScreen .mode-card { padding: 14px 14px; width: 170px; }
+.start-hint.small { color: #444; font-size: 11px; margin-top: 4px; }
 @keyframes pulse {
   0%,100% { opacity: 1; text-shadow: 0 0 20px #c0392b, 0 0 40px #c0392b, 0 0 80px #7b241c; }
   50% { opacity: 0.85; text-shadow: 0 0 10px #c0392b, 0 0 30px #c0392b; }

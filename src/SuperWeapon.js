@@ -1,5 +1,5 @@
 import { SUPER_WEAPONS } from './definitions.js';
-import { TILE_SIZE, TEAM_PLAYER, FPS } from './constants.js';
+import { TILE_SIZE, TEAM_PLAYER, FPS, MAP_WIDTH, MAP_HEIGHT } from './constants.js';
 
 /** 定义里的冷却是秒，管理器内部按帧计时，这里统一换算 */
 function cooldownFrames(def) {
@@ -140,6 +140,9 @@ export class SuperWeaponManager {
       case 'chrono':
         ok = this.chronoShift(targetX, targetY, team);
         break;
+      case 'paraDrop':
+        ok = this.dropParatroopers(targetX, targetY, team);
+        break;
     }
 
     if (!ok) return false;
@@ -200,10 +203,16 @@ export class SuperWeaponManager {
     const range2 = range * range;
     let affected = 0;
     for (const entity of this.gameState.entities) {
-      if (entity.team === team && !entity.dead && !entity.isBuilding) {
+      if (entity.team === team && !entity.dead && !entity.isBuilding && !entity.hidden) {
         const dx = entity.x - targetX;
         const dy = entity.y - targetY;
         if (dx * dx + dy * dy <= range2) {
+          // 原版：铁幕对车辆无敌，但对步兵是致命的（人体承受不了）
+          if (entity.type2 === 'infantry') {
+            this.gameState.addFloatingText(entity.getCenterX(), entity.getCenterY() - 10, '铁幕致死', '#8e44ad');
+            this.gameState.damageEntity(entity, entity.hp + 999);
+            continue;
+          }
           // 给予无敌效果
           if (!entity.ironCurtain) this._statusCount++;
           entity.ironCurtain = def.duration;
@@ -278,6 +287,13 @@ export class SuperWeaponManager {
 
     for (const unit of effect.units) {
       if (!unit.dead) {
+        // 原版：步兵无法承受超时空传送，到达即死亡
+        if (unit.type2 === 'infantry') {
+          unit.x = destX; unit.y = destY;
+          this.gameState.addFloatingText(unit.getCenterX(), unit.getCenterY() - 10, '无法传送', '#00bfff');
+          this.gameState.damageEntity(unit, unit.hp + 999);
+          continue;
+        }
         // 传送效果
         this.gameState.addExplosion(unit.getCenterX(), unit.getCenterY(), 20, 'chrono');
 
@@ -389,6 +405,54 @@ export class SuperWeaponManager {
   }
 
   /**
+   * 空降兵（美国/苏俄国家能力）：在目标区域空投若干名本方基础步兵，落地后就地守卫。
+   * 目标区域没有可通行格时返回 false。
+   */
+  dropParatroopers(targetX, targetY, team) {
+    const def = SUPER_WEAPONS.paraDrop;
+    const infantryType = this.gameState.getFaction(team) === 'soviet' ? 'conscript' : 'infantry';
+    const spots = [];
+    for (let r = 0; r <= def.radius + 1 && spots.length < def.count; r++) {
+      for (let oy = -r; oy <= r && spots.length < def.count; oy++) {
+        for (let ox = -r; ox <= r && spots.length < def.count; ox++) {
+          if (Math.max(Math.abs(ox), Math.abs(oy)) !== r) continue;
+          const px = targetX + ox, py = targetY + oy;
+          if (px < 0 || px >= MAP_WIDTH || py < 0 || py >= MAP_HEIGHT) continue;
+          if (this.gameState.map.isPassable(px, py) && !spots.some(s => s.x === px && s.y === py)) spots.push({ x: px, y: py });
+        }
+      }
+    }
+    if (spots.length === 0) return false;
+    for (let i = 0; i < spots.length; i++) {
+      const u = this.gameState.spawnEntity(infantryType, team, spots[i].x + 0.5, spots[i].y + 0.5);
+      u.faction = this.gameState.getFaction(team);
+      u.guardPos = { x: spots[i].x, y: spots[i].y };
+      this.gameState.addExplosion(u.getCenterX(), u.getCenterY(), 14, 'chrono');
+    }
+    if (team !== TEAM_PLAYER) {
+      // 敌方空投：落地后直接进攻最近的玩家建筑
+      const pbs = this.gameState.getPlayerBuildings();
+      if (pbs.length) {
+        const tgt = pbs[Math.floor(Math.random() * pbs.length)];
+        for (const e of this.gameState.getEnemyUnits()) {
+          if (e.guardPos && Math.abs(e.x - targetX) <= def.radius + 1 && Math.abs(e.y - targetY) <= def.radius + 1) {
+            e.attackTarget = tgt; e.guardPos = null;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 在地图上留下一片辐射：持续 timer 帧，每 60 帧对范围内所有单位（无差别）造成 damage 伤害。
+   * 核弹落点与被毁的核反应堆都会调用。
+   */
+  spawnRadiation(x, y, radius, timer, damage) {
+    this.activeEffects.push({ type: 'radiation', x, y, timer, maxTimer: timer, damage, radius });
+  }
+
+  /**
    * 执行核弹爆炸
    */
   executeNukeExplosion(effect) {
@@ -411,14 +475,7 @@ export class SuperWeaponManager {
     );
     
     // 留下辐射区域
-    this.activeEffects.push({
-      type: 'radiation',
-      x: effect.x,
-      y: effect.y,
-      timer: 600, // 10秒辐射
-      damage: 20, // 每秒伤害
-      radius: def.radius
-    });
+    this.spawnRadiation(effect.x, effect.y, def.radius, 600, 20);
   }
 
   /**
@@ -545,7 +602,7 @@ export class SuperWeaponManager {
           // 绘制辐射区域
           const rx = effect.x * TILE_SIZE;
           const ry = effect.y * TILE_SIZE;
-          const radAlpha = (effect.timer / 600) * 0.3;
+          const radAlpha = Math.max(0, Math.min(0.3, (effect.timer / (effect.maxTimer || 600)) * 0.3));
           ctx.fillStyle = `rgba(0, 255, 0, ${radAlpha})`;
           ctx.beginPath();
           ctx.arc(rx + TILE_SIZE / 2, ry + TILE_SIZE / 2, effect.radius * TILE_SIZE, 0, Math.PI * 2);

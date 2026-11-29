@@ -1,5 +1,5 @@
 import { TEAM_PLAYER, TEAM_ENEMY, TILE_SIZE, FPS } from './constants.js';
-import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, FACTION_ALLIED, FACTION_NAMES } from './definitions.js';
+import { BUILDING_DEFS, DEFENSE_DEFS, UNIT_DEFS, FACTION_ALLIED, FACTION_NAMES, buildTimeOf, COUNTRIES } from './definitions.js';
 
 // 单位面板按兵种分组，避免步兵/坦克/飞机/舰船混排
 const UNIT_GROUPS = [
@@ -76,26 +76,46 @@ export class UIManager {
     this.updateBuildList(this._callbacks ? this._callbacks.gameState : null);
   }
 
+  /** 条目右下角的进度/就绪角标（不存在则创建） */
+  _setBadge(cached, text, cls) {
+    if (!cached.queueBadge) {
+      var qb = document.createElement('div');
+      qb.className = 'build-item-queue';
+      cached.item.appendChild(qb);
+      cached.queueBadge = qb;
+    }
+    var cn = 'build-item-queue' + (cls ? ' ' + cls : '');
+    if (cached.queueBadge.className !== cn) cached.queueBadge.className = cn;
+    if (cached.queueBadge.textContent !== text) cached.queueBadge.textContent = text;
+  }
+
   updateBuildList(gameState) {
     if (!gameState) return;
     var self = this;
     var list = this._dom.buildList;
     var defs = this.currentTab === 'buildings' ? BUILDING_DEFS : (this.currentTab === 'defenses' ? DEFENSE_DEFS : UNIT_DEFS);
     var myFaction = gameState.getFaction(TEAM_PLAYER);
-    // 只列出本阵营与通用单位：盟军的建造列表里混着天启坦克会让人无从下手
+    // 只列出本阵营 + 本国特色 + 通用条目（isListedFor 同时排除海军）：
+    // 盟军的建造列表里混着天启坦克会让人无从下手
     var keys = Object.keys(defs).filter(function(k) {
-      var d = defs[k];
-      return !d.faction || !myFaction || d.faction === myFaction;
+      return gameState.isListedFor(k, TEAM_PLAYER);
     });
+    var bq = gameState.buildQueues ? gameState.buildQueues[TEAM_PLAYER] : null;
 
-    // 计算当前可建造状态的签名，判断是否需要重建整个列表
+    // 计算当前可建造状态的签名，判断是否需要重建整个列表。
+    // 建筑/防御条目带「侧边栏队列槽位」状态（无 / 在建类型 / 就绪类型），槽位变化时重建以切换样式
     var sigParts = [this.currentTab, myFaction || ''];
     var canBuildMap = {};
     for (var si = 0; si < keys.length; si++) {
       var k = keys[si];
       var cb = gameState.canBuild(k, TEAM_PLAYER);
       canBuildMap[k] = cb;
-      sigParts.push(k + (cb ? '1' : '0'));
+      var slotTag = '';
+      if (bq && defs[k].category !== 'units') {
+        var sl = bq.slots[defs[k].category];
+        slotTag = sl ? (sl.ready ? 'R' : 'P') + sl.type : '-';
+      }
+      sigParts.push(k + (cb ? '1' : '0') + slotTag);
     }
     var sig = sigParts.join('|');
 
@@ -104,9 +124,16 @@ export class UIManager {
       for (var ui = 0; ui < keys.length; ui++) {
         var uk = keys[ui];
         var def = defs[uk];
-        if (def.category !== 'units') continue;
         var cached = this._buildItems[uk];
         if (!cached) continue;
+        if (def.category !== 'units') {
+          // 侧边栏建筑：时钟进度 / 就绪闪烁
+          var slot = bq ? bq.slots[def.category] : null;
+          if (slot && slot.type === uk) {
+            self._setBadge(cached, slot.ready ? '就绪' : Math.floor(slot.progress) + '%', slot.ready ? 'ready' : 'progress');
+          } else if (cached.queueBadge) { cached.queueBadge.remove(); cached.queueBadge = null; }
+          continue;
+        }
         var pb = self._callbacks ? self._callbacks.findProducingBuilding(uk, TEAM_PLAYER) : null;
         if (pb && pb.producing === uk) {
           if (!cached.queueBadge) {
@@ -145,6 +172,9 @@ export class UIManager {
       if (def.category === 'units') {
         var pb = self._callbacks ? self._callbacks.findProducingBuilding(key, TEAM_PLAYER) : null;
         if (pb && pb.producing === key) classes += ' active-build';
+      } else if (bq) {
+        var slot = bq.slots[def.category];
+        if (slot && slot.type === key) classes += slot.ready ? ' ready' : ' in-progress';
       }
       item.className = classes;
 
@@ -158,7 +188,13 @@ export class UIManager {
       var nameDiv = document.createElement('div');
       nameDiv.className = 'build-item-name';
       nameDiv.textContent = def.name;
-      if (def.faction) {
+      if (def.country && COUNTRIES[def.country]) {
+        // 国家特色单位：标注国家名
+        var cTag = document.createElement('span');
+        cTag.className = 'build-item-faction country';
+        cTag.textContent = COUNTRIES[def.country].name;
+        nameDiv.appendChild(cTag);
+      } else if (def.faction) {
         var fTag = document.createElement('span');
         fTag.className = 'build-item-faction faction-' + def.faction;
         fTag.textContent = FACTION_NAMES[def.faction] || def.faction;
@@ -169,7 +205,8 @@ export class UIManager {
       var ct = '$' + def.cost;
       if (def.power) ct += '  +' + def.power + '\u26a1';
       if (def.powerUse) ct += '  -' + def.powerUse + '\u26a1';
-      if (def.buildTime) ct += '  ' + def.buildTime + 's';
+      var btSec = buildTimeOf(def);
+      if (btSec) ct += '  ' + btSec + 's';
       costDiv.textContent = ct;
       var descDiv = document.createElement('div');
       descDiv.className = 'build-item-desc';
@@ -208,10 +245,21 @@ export class UIManager {
         }
       }
 
+      // 右键条目：取消建造/生产并退款（原版在侧边栏右键即取消）
+      item.addEventListener('contextmenu', function(ev) {
+        ev.preventDefault();
+        if (!self._callbacks || !self._callbacks.onCancelBuild) return;
+        self._callbacks.onCancelBuild(key, TEAM_PLAYER);
+      });
+
       // 无论能否建造都绑定点击：不可建造时弹出原因，而不是毫无反应
       item.addEventListener('click', (function(k, canBuild) {
         return function() {
           if (!self._callbacks) return;
+          if (!canBuild && bq && defs[k].category !== 'units') {
+            var rs = bq.slots[defs[k].category];
+            if (rs && rs.ready && rs.type === k) canBuild = true; // 就绪条目总能进入放置
+          }
           if (canBuild) {
             if (self._callbacks.startBuild) self._callbacks.startBuild(k, TEAM_PLAYER);
             if (self._callbacks.playSelectSound) self._callbacks.playSelectSound();
@@ -284,7 +332,12 @@ export class UIManager {
         (u.damage > 0 ? ' ATK:' + u.damage + ' \u8303\u56f4:' + u.range : '') +
         (u.type2 === 'harvester' ? '<br>\u77ff\u77f3:<b>' + u.ore + '/' + u.capacity + '</b>' : '') +
         (u.veterancy > 0 ? '<br>\u7b49\u7ea7: ' + '\u2605'.repeat(u.veterancy) : '') +
-        (u.kills > 0 ? ' \u51fb\u6740:' + u.kills : '');
+        (u.kills > 0 ? ' \u51fb\u6740:' + u.kills : '') +
+        (u.canDeploy ? '<br><span style="color:#d6c496;font-size:10px">' + (u.deployed ? '沙袋已架设 · D 收起' : 'D 键架设沙袋') + '</span>' : '') +
+        (u.isMCV ? '<br><span style="color:#d6c496;font-size:10px">D 键展开为建造厂</span>' : '') +
+        (u.transport > 0 ? '<br><span style="color:#d6c496;font-size:10px">乘员 ' + u.cargo.length + '/' + u.transport + ' · D 卸载 · 步兵右键进入</span>' : '') +
+        (u.crusher ? '<br><span style="color:#888;font-size:10px">可碾压步兵</span>' : '') +
+        (u.parasitedBy ? '<br><span style="color:#e74c3c;font-size:10px">被恐怖机器人寄生！驶入维修站清除</span>' : '');
     } else if (selectedUnits.length > 1) {
       var counts = {};
       selectedUnits.forEach(function(un) { counts[un.name] = (counts[un.name] || 0) + 1; });
@@ -298,6 +351,9 @@ export class UIManager {
       if (b.damage > 0) infoHtml += '<br>ATK:' + b.damage + ' \u8303\u56f4:' + b.range;
       if (b.power) infoHtml += '<br>\u53d1\u7535:+' + b.power;
       if (b.rallyPoint) infoHtml += '<br><span style="color:#888;font-size:10px">\u96c6\u5408\u70b9\u5df2\u8bbe\u7f6e</span>';
+      if (b.rising) infoHtml += '<br><span style="color:#f1c40f;font-size:10px">升起中 ' + Math.floor(b.buildProgress) + '%</span>';
+      else if (b.repairing) infoHtml += '<br><span style="color:#2ecc71;font-size:10px">维修中（按修复量计费）· 再点扳手停止</span>';
+      else if (b.selling) infoHtml += '<br><span style="color:#f1c40f;font-size:10px">出售中…</span>';
     } else {
       infoHtml = '<span class="info-hint">\u5de6\u952e\u9009\u62e9 \u00b7 \u53f3\u952e\u79fb\u52a8/\u653b\u51fb \u00b7 \u62d6\u62fd\u6846\u9009</span>';
     }
@@ -522,12 +578,13 @@ export class UIManager {
     if (gameState.gameOver) {
       var dom = this._dom;
       dom.gameOver.style.display = 'flex';
+      var classic = gameState.mode === 'classic';
       if (gameState.winner === TEAM_PLAYER) {
         dom.gameOverText.textContent = 'VICTORY'; dom.gameOverText.style.color = '#2ecc71';
-        dom.gameOverSub.textContent = '\u654c\u65b9\u57fa\u5730\u5df2\u88ab\u6467\u6bc1\uff01';
+        dom.gameOverSub.textContent = classic ? '敌方所有建筑与基地车已被摧毁！' : '\u654c\u65b9\u57fa\u5730\u5df2\u88ab\u6467\u6bc1\uff01';
       } else {
         dom.gameOverText.textContent = 'DEFEATED'; dom.gameOverText.style.color = '#c0392b';
-        dom.gameOverSub.textContent = '\u4f60\u7684\u57fa\u5730\u88ab\u6467\u6bc1\u4e86';
+        dom.gameOverSub.textContent = classic ? '你的所有建筑与基地车已被摧毁' : '\u4f60\u7684\u57fa\u5730\u88ab\u6467\u6bc1\u4e86';
       }
       var elapsed = Math.floor(frameCount / FPS);
       var mins = Math.floor(elapsed / 60), secs = elapsed % 60;
@@ -583,9 +640,21 @@ export class UIManager {
       } else if (type === 'techCenter') {
         c.fillStyle = '#fff'; c.font = 'bold 12px Arial'; c.textAlign = 'center';
         c.fillText('\u79d1', 22, 27);
-      } else if (type === 'tesla') {
+      } else if (type === 'tesla' || type === 'sovietPower' || type === 'nuclearReactor') {
         c.fillStyle = '#fff'; c.font = 'bold 14px Arial'; c.textAlign = 'center';
         c.fillText('\u26a1', 22, 28);
+      } else if (type === 'airforceHQ' || type === 'airfield') {
+        c.fillStyle = '#fff'; c.font = 'bold 14px Arial'; c.textAlign = 'center';
+        c.fillText('\u2708', 22, 28);
+      } else if (type === 'spySatellite') {
+        c.fillStyle = '#fff'; c.font = 'bold 14px Arial'; c.textAlign = 'center';
+        c.fillText('\u{1F6F0}', 22, 28);
+      } else if (type === 'repairBay') {
+        c.fillStyle = '#fff'; c.font = 'bold 14px Arial'; c.textAlign = 'center';
+        c.fillText('\u{1F527}', 22, 28);
+      } else if (type === 'sentryGun' || type === 'grandCannon' || type === 'pillbox') {
+        c.fillStyle = '#fff'; c.font = 'bold 14px Arial'; c.textAlign = 'center';
+        c.fillText('\u25b2', 22, 28);
       }
     } else {
       c.fillStyle = '#1a2a3a';
